@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0C0F">
+<title>慢听 ManTing</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<div id="app">
+  <!-- ===================== 顶栏 ===================== -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">慢听</span>
+      <span class="brand-sub">ManTing Web</span>
+    </div>
+    <div class="top-actions">
+      <button class="src-chip" id="srcChip" title="切换音源">音源</button>
+      <button class="icon-btn" id="btnSettings" title="设置">⚙</button>
+    </div>
+  </header>
+
+  <!-- ===================== 主区域 ===================== -->
+  <main id="main">
+
+    <!-- 音乐库 -->
+    <section class="view" data-view="library">
+      <div class="section-head">
+        <h2>音乐库</h2>
+        <div class="head-actions">
+          <button class="ghost-btn" id="btnPickFiles">选文件</button>
+          <button class="ghost-btn" id="btnPickFolder">选文件夹</button>
+          <button class="ghost-btn" id="btnAddUrl">直链</button>
+        </div>
+      </div>
+
+      <div class="entry-cards">
+        <button class="entry" data-filter="all"><b id="cntAll">0</b><span>本地歌曲</span></button>
+        <button class="entry" data-filter="fav"><b id="cntFav">0</b><span>我的收藏</span></button>
+        <button class="entry" data-filter="recent"><b id="cntRecent">0</b><span>最近播放</span></button>
+      </div>
+
+      <div class="section-head sub">
+        <h3>我的歌单</h3>
+        <button class="ghost-btn" id="btnNewPlaylist">＋ 新建</button>
+      </div>
+      <div id="playlistList" class="playlist-list"></div>
+
+      <div class="chip-row" id="libFilter">
+        <button class="chip active" data-filter="all">全部</button>
+        <button class="chip" data-filter="fav">收藏</button>
+        <button class="chip" data-filter="recent">最近</button>
+      </div>
+
+      <div id="trackList" class="track-list"></div>
+      <p class="hint" id="libHint">还没有歌曲。点「选文件」导入本地音乐，或用「直链」添加一个音频地址。</p>
+    </section>
+
+    <!-- 搜索 -->
+    <section class="view" data-view="search" hidden>
+      <div class="section-head"><h2>搜索</h2></div>
+      <div class="search-row">
+        <input id="searchInput" type="search" placeholder="歌名 / 歌手 / 专辑" autocomplete="off">
+        <button class="primary-btn" id="btnSearch">搜索</button>
+      </div>
+      <p class="hint" id="searchHint">当前音源会决定搜索范围。脚本音源会用内置的多平台接口检索。</p>
+      <div id="searchList" class="track-list"></div>
+    </section>
+
+    <!-- 音效 -->
+    <section class="view" data-view="effects" hidden>
+      <div class="section-head">
+        <h2>音效</h2>
+        <button class="ghost-btn" id="btnFxToggle">音效开</button>
+      </div>
+
+      <div class="now-fx">
+        <div class="fx-name" id="fxNowName">智能音效</div>
+        <div class="fx-sub" id="fxNowSub">轻提明亮度与弹性低频，几乎听不出处理痕迹</div>
+      </div>
+
+      <div id="presetGroups"></div>
+
+      <div class="section-head sub"><h3>均衡器</h3><button class="ghost-btn" id="btnEqReset">平直</button></div>
+      <div class="eq-grid" id="eqGrid"></div>
+
+      <div class="section-head sub"><h3>进阶参数</h3></div>
+      <div id="advParams" class="adv-list"></div>
+    </section>
+
+    <!-- 音源 -->
+    <section class="view" data-view="sources" hidden>
+      <div class="section-head"><h2>音源</h2></div>
+      <p class="hint">
+        内置 4 个公开接口可直接用；也可以导入洛雪自定义源 <code>.js</code> 脚本或 JSON 模板。
+        第三方接口大多需要代理，未配置代理时可能搜索失败。
+      </p>
+      <div id="sourceList" class="source-list"></div>
+
+      <div class="section-head sub"><h3>导入</h3></div>
+      <div class="import-box">
+        <div class="import-tabs">
+          <button class="chip active" data-import="js">JS 脚本</button>
+          <button class="chip" data-import="url">脚本链接</button>
+          <button class="chip" data-import="json">JSON 模板</button>
+        </div>
+        <textarea id="importText" placeholder="粘贴洛雪自定义源脚本，或 JSON 模板…"></textarea>
+        <div class="import-actions">
+          <button class="ghost-btn" id="btnPickScript">选择 .js / .json 文件</button>
+          <button class="primary-btn" id="btnImport">导入</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== 底部迷你播放器 ===================== -->
+  <footer class="mini" id="mini">
+    <div class="mini-cover" id="miniCover"></div>
+    <div class="mini-meta">
+      <div class="mini-title" id="miniTitle">未在播放</div>
+      <div class="mini-sub" id="miniSub">选择一首歌开始</div>
+    </div>
+    <button class="mini-btn" id="miniPrev">◀◀</button>
+    <button class="mini-btn play" id="miniPlay">▶</button>
+    <button class="mini-btn" id="miniNext">▶▶</button>
+  </footer>
+
+  <nav class="tabbar" id="tabbar">
+    <button class="tab active" data-tab="library"><span>♪</span>音乐库</button>
+    <button class="tab" data-tab="search"><span>⌕</span>搜索</button>
+    <button class="tab" data-tab="effects"><span>◈</span>音效</button>
+    <button class="tab" data-tab="sources"><span>⇄</span>音源</button>
+  </nav>
+</div>
+
+<!-- ===================== 全屏播放页 ===================== -->
+<div class="player" id="player" hidden>
+  <div class="player-bg" id="playerBg"></div>
+  <div class="player-inner" id="playerInner">
+    <header class="player-top">
+      <button class="icon-btn" id="playerClose">⌄</button>
+      <div class="player-src" id="playerSrc">本地音乐</div>
+      <button class="icon-btn" id="playerLyricBtn">词</button>
+    </header>
+
+    <div class="player-stage">
+      <div class="cover-wrap" id="coverWrap"><div class="cover" id="playerCover"></div></div>
+      <div class="lyric-wrap" id="lyricWrap" hidden>
+        <div class="lyric-tools">
+          <span id="lyricNote">歌词</span>
+          <button class="tiny" id="lyricMinus">－0.5</button>
+          <button class="tiny" id="lyricReset">对齐</button>
+          <button class="tiny" id="lyricPlus">＋0.5</button>
+          <button class="tiny" id="lyricRetry">重试</button>
+          <button class="tiny" id="lyricImport">粘贴</button>
+        </div>
+        <div class="lyric-scroll" id="lyricScroll"></div>
+      </div>
+    </div>
+
+    <div class="player-meta">
+      <div class="pm-title" id="pmTitle">—</div>
+      <div class="pm-sub" id="pmSub">—</div>
+      <div class="pm-fx" id="pmFx">音效 · 智能音效</div>
+    </div>
+
+    <div class="progress">
+      <span id="posNow">0:00</span>
+      <input type="range" id="seekBar" min="0" max="1000" value="0">
+      <span id="posDur">0:00</span>
+    </div>
+
+    <div class="controls">
+      <button class="ctl" id="btnShuffle">⇄</button>
+      <button class="ctl big" id="btnPrev">◀◀</button>
+      <button class="ctl play" id="btnPlay">▶</button>
+      <button class="ctl big" id="btnNext">▶▶</button>
+      <button class="ctl" id="btnRepeat">↻</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 通用弹窗 ===================== -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-card" id="modalCard"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<audio id="audio" preload="metadata"></audio>
+
+<script src="js/presets.js"></script>
+<script src="js/store.js"></script>
+<script src="js/lrc.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/sources.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

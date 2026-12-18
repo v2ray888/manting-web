@@ -1,0 +1,120 @@
+# 慢听 ManTing · Web 版
+
+把 Android 版「慢听 ManTing」播放器搬到浏览器：26 款音效、歌单、滚动歌词、划屏切歌、本地文件与在线音源全部可用。纯前端 + Cloudflare Pages（含一个同源代理 Function），不需要服务器。
+
+线上地址：<https://manting.pages.dev>
+
+---
+
+## 它有什么
+
+**26 款音效**（与 Android 端 `dsp/Presets.kt` 同源导出，参数逐项对齐）
+
+- 精选 8：智能音效、汽水空间、汽水·深度、360 环绕、超重低音、清澈人声、3D 音效、HiFi 现场
+- 风格 9：动感电音、摇滚现场、prado、prado·厚声、prado·甜声、复古、民谣、影院、夜间
+- 车机 9：法拉利、劳斯莱斯、兰博基尼、保时捷、奔驰、迈巴赫、宾利、宝马 M、特斯拉
+
+音效链路完全用 Web Audio 复刻 Android 的 DSP 顺序：
+10 段参量 EQ → 低频搁架 + 谐波激励 → 临场感三节点 → M/S 声场宽度 + 对侧延时串音 → 卷积混响（程序生成 IR）→ 三段压缩 + 补偿增益 → 软饱和 → 软限幅。
+
+滑块可以直接改 EQ（10 段）和进阶参数（低频、人声清晰、声场宽度、环绕、混响量、空间大小、动态压缩、等响补偿、暖度、增益），改动即时可听。
+
+**音乐库**
+
+- 选文件 / 选文件夹导入本地音乐，落 IndexedDB，刷新不丢
+- 直链添加（http/https 音频，支持直播流）
+- 收藏、最近播放、自建歌单
+- 歌曲菜单：立即播放 / 收藏 / 下一首播放 / 加入歌单 / 移除 / 粘贴歌词
+
+**歌词**
+
+五级来源：手动粘贴 → 本地同名 `.lrc` → 音源接口（酷我）→ 网易云按歌名兜底 → LRCLIB。支持逐行滚动、当前行高亮、整体偏移 ±、重试、粘贴导入。
+
+**播放页**
+
+封面 / 歌词切换、进度拖动、随机、单曲循环、上一首下一首、MediaSession（锁屏与耳机按键）、左右划屏切歌、下滑收起。
+
+---
+
+## 音源
+
+| 音源 | 搜索 | 播放 | 说明 |
+|---|---|---|---|
+| 酷我 · 免脚本 | 酷我 | 酷我直链 | 默认音源，开箱即用，中文曲库最全 |
+| 网易云 + 酷我取流 | 网易云 | 酷我按歌名取流 | 元数据与歌词更准，取不到时回退 |
+| iTunes 试听 | iTunes | 30 秒试听 | 苹果公开接口，额度有限会限流 |
+| Audius | Audius | 完整曲目 | 去中心化平台，欧美电子居多 |
+| ccMixter | ccMixter | 完整曲目 | CC 授权音乐 |
+| 网络电台 | Radio Browser | 直播流 | 全球电台 |
+| 洛雪 JS 脚本 | 内置多平台适配 | 脚本 `musicUrl` | 兼容洛雪自定义源，在「音源 → 导入」粘贴脚本 |
+| JSON 模板 | 自定义接口 | 自定义接口 | 见下方模板格式 |
+
+第三方接口都有跨域限制，必须经代理访问；页面部署在 Pages 上时默认走同源 `/api/proxy`，无需任何配置。
+
+### JSON 模板格式
+
+```json
+{
+  "name": "我的音源",
+  "template": {
+    "search": {
+      "url": "https://api.example.com/search?kw={keyword}",
+      "list": "data.songs",
+      "id": "id", "title": "name", "artist": "singer",
+      "album": "album", "duration": "duration", "cover": "pic",
+      "durationUnit": "s"
+    },
+    "url": { "url": "https://api.example.com/url?id={id}", "path": "data.url" },
+    "lyric": { "url": "https://api.example.com/lrc?id={id}" }
+  }
+}
+```
+
+---
+
+## 部署
+
+```bash
+# 首页 + 静态资源
+npx wrangler pages deploy . --project-name manting --branch main
+
+# 可选：把代理单独跑成 Worker（不想用 Pages Functions 时）
+cd worker && npx wrangler deploy
+```
+
+`functions/api/proxy.js` 是 Pages Functions，路径 `/api/proxy?url=<encodeURIComponent(目标)>`：
+
+- 只转发白名单域名（音乐平台、歌词库、`music.888706.xyz` 等）
+- 透传 `Range`，音频可以拖动进度
+- 返回 `Access-Control-Allow-Origin: *`，因此 Web Audio 能拿到干净信号
+
+要放开更多域名，改 `functions/api/proxy.js` 里的 `ALLOWED_HOSTS` 再部署。
+
+---
+
+## 目录
+
+```
+index.html            单页外壳
+css/app.css           深色主题、移动优先
+js/presets.js         26 款音效参数（由 Android Presets.kt 导出）
+js/audio.js           Web Audio 音效引擎
+js/sources.js         音源引擎（内置接口 / 洛雪适配 / JSON 模板 / 脚本运行时）
+js/lx-worker.js       洛雪脚本运行时（Web Worker，含 lx 对象与工具函数）
+js/lrc.js             LRC 解析
+js/store.js           本地存储（library / 收藏 / 最近 / 歌单 / 音源 / 设置 / 歌词缓存）
+js/app.js             界面与播放控制
+functions/api/proxy.js  同源代理（Pages Functions）
+worker/               独立 Worker 版代理（可选）
+```
+
+## 已知限制
+
+- 在线音频受上游限流影响，短时间连续切歌可能拿到 403，等几秒会恢复（代码里带重试）
+- 浏览器不允许直接扫描整块磁盘，本地歌曲需要手动选文件或选文件夹
+- 音效依赖 Web Audio，Safari 需要先点一次播放才能建立音频上下文
+- 曲目版权归各平台，本项目只做播放器与接口适配，不存储音频
+
+## 与 Android 版的关系
+
+音效参数、歌词解析、歌单结构、划屏手势都从 Android 版移植，两端参数同源（`js/presets.js` 由 `dsp/Presets.kt` 机械导出）。Android 端仓库：<https://github.com/v2ray888/manting-player>

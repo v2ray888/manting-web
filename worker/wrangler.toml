@@ -1,0 +1,6 @@
+name = "manting-proxy"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+# 允许被任意站点跨域调用（纯转发，不含任何密钥）
+[vars]
