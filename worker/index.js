@@ -13,6 +13,8 @@ const ALLOWED_HOSTS = [
   'music.126.net',
   'kuwo.cn',
   'kugou.com',
+  'kgcdn.com',
+  'kgimg.com',
   'qq.com',
   'gtimg.cn',
   'migu.cn',

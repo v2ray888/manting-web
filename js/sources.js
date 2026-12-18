@@ -168,6 +168,157 @@
     });
   }
 
+  function md5hex(s) {
+    function add(x, y) {
+      var l = (x & 0xFFFF) + (y & 0xFFFF);
+      var m = (x >> 16) + (y >> 16) + (l >> 16);
+      return (m << 16) | (l & 0xFFFF);
+    }
+    function rol(n, c) { return (n << c) | (n >>> (32 - c)); }
+    function cmn(q, a, b, x, s, t) { a = add(add(a, q), add(x, t)); return add(rol(a, s), b); }
+    function ff(a, b, c, d, x, s, t) { return cmn((b & c) | (~b & d), a, b, x, s, t); }
+    function gg(a, b, c, d, x, s, t) { return cmn((b & d) | (c & ~d), a, b, x, s, t); }
+    function hh(a, b, c, d, x, s, t) { return cmn(b ^ c ^ d, a, b, x, s, t); }
+    function ii(a, b, c, d, x, s, t) { return cmn(c ^ (b | ~d), a, b, x, s, t); }
+    function sb(n) {
+      var t = '';
+      for (var i = 0; i < 4; i++) t += ('0' + ((n >>> (i * 8)) & 0xFF).toString(16)).slice(-2);
+      return t;
+    }
+    var msg = unescape(encodeURIComponent(s));
+    var x = [], i;
+    for (i = 0; i < msg.length; i++) x[i >> 2] = (x[i >> 2] || 0) | (msg.charCodeAt(i) << ((i % 4) * 8));
+    x[msg.length >> 2] = (x[msg.length >> 2] || 0) | (0x80 << ((msg.length % 4) * 8));
+    var nblk = ((msg.length + 8) >> 6) + 1;
+    for (i = 0; i < nblk * 16; i++) x[i] = x[i] | 0;
+    x[nblk * 16 - 2] = msg.length * 8;
+    var a = 1732584193, b = -271733879, c = -1732584194, d = 271733878;
+    for (i = 0; i < x.length; i += 16) {
+      var oa = a, ob = b, oc = c, od = d;
+      a = ff(a, b, c, d, x[i], 7, -680876936);       d = ff(d, a, b, c, x[i + 1], 12, -389564586);
+      c = ff(c, d, a, b, x[i + 2], 17, 606105819);   b = ff(b, c, d, a, x[i + 3], 22, -1044525330);
+      a = ff(a, b, c, d, x[i + 4], 7, -176418897);   d = ff(d, a, b, c, x[i + 5], 12, 1200080426);
+      c = ff(c, d, a, b, x[i + 6], 17, -1473231341); b = ff(b, c, d, a, x[i + 7], 22, -45705983);
+      a = ff(a, b, c, d, x[i + 8], 7, 1770035416);   d = ff(d, a, b, c, x[i + 9], 12, -1958414417);
+      c = ff(c, d, a, b, x[i + 10], 17, -42063);     b = ff(b, c, d, a, x[i + 11], 22, -1990404162);
+      a = ff(a, b, c, d, x[i + 12], 7, 1804603682);  d = ff(d, a, b, c, x[i + 13], 12, -40341101);
+      c = ff(c, d, a, b, x[i + 14], 17, -1502002290); b = ff(b, c, d, a, x[i + 15], 22, 1236535329);
+      a = gg(a, b, c, d, x[i + 1], 5, -165796510);   d = gg(d, a, b, c, x[i + 6], 9, -1069501632);
+      c = gg(c, d, a, b, x[i + 11], 14, 643717713);  b = gg(b, c, d, a, x[i], 20, -373897302);
+      a = gg(a, b, c, d, x[i + 5], 5, -701558691);   d = gg(d, a, b, c, x[i + 10], 9, 38016083);
+      c = gg(c, d, a, b, x[i + 15], 14, -660478335); b = gg(b, c, d, a, x[i + 4], 20, -405537848);
+      a = gg(a, b, c, d, x[i + 9], 5, 568446438);    d = gg(d, a, b, c, x[i + 14], 9, -1019803690);
+      c = gg(c, d, a, b, x[i + 3], 14, -187363961);  b = gg(b, c, d, a, x[i + 8], 20, 1163531501);
+      a = gg(a, b, c, d, x[i + 13], 5, -1444681467); d = gg(d, a, b, c, x[i + 2], 9, -51403784);
+      c = gg(c, d, a, b, x[i + 7], 14, 1735328473);  b = gg(b, c, d, a, x[i + 12], 20, -1926607734);
+      a = hh(a, b, c, d, x[i + 5], 4, -378558);      d = hh(d, a, b, c, x[i + 8], 11, -2022574463);
+      c = hh(c, d, a, b, x[i + 11], 16, 1839030562); b = hh(b, c, d, a, x[i + 14], 23, -35309556);
+      a = hh(a, b, c, d, x[i + 1], 4, -1530992060);  d = hh(d, a, b, c, x[i + 4], 11, 1272893353);
+      c = hh(c, d, a, b, x[i + 7], 16, -155497632);  b = hh(b, c, d, a, x[i + 10], 23, -1094730640);
+      a = hh(a, b, c, d, x[i + 13], 4, 681279174);   d = hh(d, a, b, c, x[i], 11, -358537222);
+      c = hh(c, d, a, b, x[i + 3], 16, -722521979);  b = hh(b, c, d, a, x[i + 6], 23, 76029189);
+      a = hh(a, b, c, d, x[i + 9], 4, -640364487);   d = hh(d, a, b, c, x[i + 12], 11, -421815835);
+      c = hh(c, d, a, b, x[i + 15], 16, 530742520);  b = hh(b, c, d, a, x[i + 2], 23, -995338651);
+      a = ii(a, b, c, d, x[i], 6, -198630844);       d = ii(d, a, b, c, x[i + 7], 10, 1126891415);
+      c = ii(c, d, a, b, x[i + 14], 15, -1416354905); b = ii(b, c, d, a, x[i + 5], 21, -57434055);
+      a = ii(a, b, c, d, x[i + 12], 6, 1700485571);  d = ii(d, a, b, c, x[i + 3], 10, -1894986606);
+      c = ii(c, d, a, b, x[i + 10], 15, -1051523);   b = ii(b, c, d, a, x[i + 1], 21, -2054922799);
+      a = ii(a, b, c, d, x[i + 8], 6, 1873313359);   d = ii(d, a, b, c, x[i + 15], 10, -30611744);
+      c = ii(c, d, a, b, x[i + 6], 15, -1560198380); b = ii(b, c, d, a, x[i + 13], 21, 1309151649);
+      a = ii(a, b, c, d, x[i + 4], 6, -145523070);   d = ii(d, a, b, c, x[i + 11], 10, -1120210379);
+      c = ii(c, d, a, b, x[i + 2], 15, 718787259);   b = ii(b, c, d, a, x[i + 9], 21, -343485551);
+      a = add(a, oa); b = add(b, ob); c = add(c, oc); d = add(d, od);
+    }
+    return sb(a) + sb(b) + sb(c) + sb(d);
+  }
+
+  // ---------- 在线取流：网易直链优先，酷狗兜底；统一过滤版权提示音 ----------
+  // 提示音的特征：约 30 秒、总大小 480813 字节，或远小于「时长×16KB」
+  function probeAudio(url, durationMs) {
+    var dur = (durationMs || 0) / 1000;
+    var expect = dur > 5 ? dur * 16000 : 0;
+    return fetch(px(url), { headers: { Range: 'bytes=0-1023' }, redirect: 'follow' }).then(function (r) {
+      if (!r.ok && r.status !== 206) return false;
+      var ct = String(r.headers.get('Content-Type') || '').toLowerCase();
+      var cr = String(r.headers.get('Content-Range') || '');
+      var total = parseInt((cr.split('/')[1] || '0'), 10) || 0;
+      if (total === 480813) return false;
+      if (expect && total && total < expect * 0.5) return false;
+      if (/audio\//.test(ct)) return total ? total > 300 * 1024 : true;
+      if (/octet-stream/.test(ct)) return expect ? total > expect * 0.6 : total > 800 * 1024;
+      return false;
+    }).catch(function () { return false; });
+  }
+
+  function wyDirect(id, durationMs) {
+    var u = 'https://music.163.com/song/media/outer/url?id=' + enc(id) + '.mp3';
+    return probeAudio(u, durationMs).then(function (ok) {
+      if (!ok) throw new Error('no direct');
+      return { url: u, via: 'wy' };
+    });
+  }
+
+  function trySeq(list, fn) {
+    var i = 0;
+    function next() {
+      if (i >= list.length) return Promise.reject(new Error('none'));
+      return fn(list[i++]).catch(next);
+    }
+    return next();
+  }
+
+  function kgTrackUrl(hash, durationMs) {
+    if (!hash) return Promise.reject(new Error('no hash'));
+    var key = md5hex(String(hash) + 'kgcloudv2');
+    var u = 'http://trackercdn.kugou.com/i/v2/?key=' + key + '&hash=' + enc(hash) +
+      '&br=hq&appid=1005&pid=2&cmd=25&behavior=play';
+    return fetchJson(u).then(function (o) {
+      if (!o || o.status !== 1 || !o.url || !o.url[0]) throw new Error('no url');
+      var size = o.fileSize || 0;
+      var dur = (durationMs || 0) / 1000;
+      if (size && (size < 300 * 1024 || size === 480813)) throw new Error('preview');
+      if (dur > 5 && size && size < dur * 16000 * 0.5) throw new Error('preview');
+      return String(o.url[0]).replace(/\\\//g, '/');
+    });
+  }
+
+  // 并发抢第一个成功的结果（失败的忽略），比串行试快很多
+  function firstOk(promises) {
+    return new Promise(function (resolve, reject) {
+      var left = promises.length, done = false;
+      if (!left) return reject(new Error('none'));
+      promises.forEach(function (p) {
+        p.then(function (v) {
+          if (!done) { done = true; resolve(v); }
+        }, function () {
+          left--;
+          if (left === 0 && !done) reject(new Error('none'));
+        });
+      });
+    });
+  }
+
+  function kgFallback(title, artist, durationMs, pre) {
+    var search = pre || searchKg((String(title || '') + ' ' + String(artist || '')).trim());
+    return search.then(function (list) {
+      if (!list || !list.length) throw new Error('none');
+      var tl = String(title || '').toLowerCase();
+      var same = list.filter(function (t) { return String(t.title).toLowerCase().indexOf(tl) >= 0; });
+      var pool = (same.length ? same : list).slice(0, 4);
+      return firstOk(pool.map(function (t) {
+        return kgTrackUrl(t.extras.hash128 || t.extras.songmid, durationMs || t.durationMs).then(function (u) {
+          return { url: u, via: 'kg', matched: t };
+        });
+      }));
+    }).catch(function () { throw new Error('这首暂时没有可播放的地址，换一首试试'); });
+  }
+
+  var resolveCache = {};
+  function cacheGet(k) {
+    var v = resolveCache[k];
+    return (v && Date.now() - v.t < 15 * 60000) ? v.r : null;
+  }
+
   // ---------- 酷我直链（antiserver）----------
   function kwDirect(mid) {
     var url = 'http://antiserver.kuwo.cn/anti.s?type=convert_url&rid=MUSIC_' + enc(mid) + '&format=mp3&response=url&br=320kmp3';
@@ -530,9 +681,9 @@
         };
         return searchWy(kw).then(function (list) {
           if (list.length) return smart(list);
-          // 网易云没结果时用酷我的检索兜底（仅取检索结果，界面不暴露该音源）
-          return searchKwSmart(kw).then(function (l2) {
-            l2.forEach(function (t) { t.sourceId = 'wyx'; t.sourceName = '网易云'; });
+          // 网易云没结果时用酷狗检索兜底
+          return searchKg(kw).then(function (l2) {
+            l2.forEach(function (t) { t.sourceId = 'wyx'; t.sourceName = '酷狗'; });
             return l2;
           });
         });
@@ -572,7 +723,17 @@
     var src = findSource(sourceId) || findSource(track.sourceId);
     if (!src) return Promise.resolve({ url: track.url || '' });
     if (src.type === 'builtin') {
-      if (src.id === 'wyx') return kwFallback(track.title, track.artist);
+      if (src.id === 'wyx') {
+        var ck = 'r:' + track.id + ':' + (track.durationMs || 0);
+        var hit = cacheGet(ck);
+        if (hit) return Promise.resolve(hit);
+        // 网易直链与酷狗检索并行，网易能播就直接用，不能播时检索结果已经就绪
+        var kgPre = searchKg((String(track.title || '') + ' ' + String(track.artist || '')).trim())
+          .catch(function () { return []; });
+        return wyDirect(track.extras.songmid, track.durationMs)
+          .catch(function () { return kgFallback(track.title, track.artist, track.durationMs, kgPre); })
+          .then(function (r) { resolveCache[ck] = { r: r, t: Date.now() }; return r; });
+      }
       return Promise.resolve({ url: track.url || '' });
     }
     if (src.type === 'js') {
@@ -594,7 +755,7 @@
     if (src.type === 'builtin') {
       if (src.id === 'wyx') {
         return lrcFromWy(track.extras.songmid).then(function (t) {
-          return t || lrcFromKw(track.extras.songmid) || lrcByTitle(track.title, track.artist);
+          return t || lrcByTitle(track.title, track.artist);
         });
       }
       return Promise.resolve('');

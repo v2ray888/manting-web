@@ -567,12 +567,12 @@
     resolveUrl(track).then(function (r) {
       if (token !== playToken) return;
       setLoading(false);
-      if (!r || !r.url) { toast('这首歌拿不到播放地址'); return; }
+      if (!r || !r.url) { toast('这首暂无可用音源，换一首试试'); return; }
       startPlayback(track, r);
     }).catch(function (e) {
       if (token !== playToken) return;
       setLoading(false);
-      toast('播放失败：' + (e.message || e), 3200);
+      toast(e && e.message ? e.message : '播放失败，换一首试试', 3200);
     });
   }
 
@@ -635,11 +635,24 @@
 
     // 歌词
     loadLyrics(track);
+    prewarmNext();
     addRecent(track);
     updateMediaSession(track);
     renderPlayer();
     renderLibrary();
     if (S.tab === 'search') renderSearch();
+  }
+
+  // 预取下一首的播放地址，切歌/自动下一首时几乎无等待
+  var prewarmTimer = null;
+  function prewarmNext() {
+    if (prewarmTimer) clearTimeout(prewarmTimer);
+    prewarmTimer = setTimeout(function () {
+      var nx = S.queue[S.index + 1];
+      if (!nx || nx.kind === 'local') return;
+      if (!needResolve(nx)) return;
+      Sources.resolve(nx.sourceId, nx).catch(function () {});
+    }, 2200);
   }
 
   function togglePlay() {
@@ -685,7 +698,7 @@
   }
 
   function setLoading(on) {
-    if (on) toast('正在取播放地址…', 1200);
+    if (on) toast('正在匹配音源…', 1500);
   }
 
   // ---------- audio 事件 ----------
