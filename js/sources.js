@@ -73,12 +73,8 @@
   // =====================================================================
   var BUILTIN = [
     {
-      id: 'kw', type: 'builtin', name: '酷我 · 免脚本', platform: 'kw',
-      desc: '搜索与播放直连酷我，完整曲目，中文曲库最全'
-    },
-    {
-      id: 'wyx', type: 'builtin', name: '网易云 + 酷我取流', platform: 'wyx',
-      desc: '网易云搜索与歌词，播放地址回退到酷我'
+      id: 'wyx', type: 'builtin', name: '网易云音乐', platform: 'wyx',
+      desc: '搜索、榜单与歌词来自网易云，播放地址自动寻源'
     },
     {
       id: 'itunes', type: 'builtin', name: 'iTunes 试听', platform: 'itunes',
@@ -178,7 +174,7 @@
     return retry(function () {
       return fetchText(url).then(function (t) {
         var u = String(t || '').trim();
-        if (!/^https?:\/\//.test(u)) throw new Error('酷我没有返回可用地址');
+        if (!/^https?:\/\//.test(u)) throw new Error('没有拿到可播放的地址');
         return { url: u };
       });
     }, 2, 400);
@@ -187,7 +183,7 @@
   // 用「歌名 + 歌手」在酷我找同一首歌，拿它的直链
   function kwFallback(title, artist) {
     return searchKw((title + ' ' + (artist || '')).trim()).then(function (list) {
-      if (!list.length) throw new Error('酷我没找到匹配曲目');
+      if (!list.length) throw new Error('这首暂时没有可播放的地址');
       var titleL = String(title || '').toLowerCase();
       var best = list.filter(function (t) {
         return String(t.title || '').toLowerCase().indexOf(titleL) >= 0;
@@ -527,16 +523,18 @@
     var kw = String(keyword || '').trim();
     if (!kw) return Promise.resolve([]);
     if (src.type === 'builtin') {
-      if (src.id === 'kw') {
-        return searchKwSmart(kw).then(function (list) {
-          list.forEach(function (t) { t.sourceId = 'kw'; t.sourceName = '酷我'; });
-          return list;
-        });
-      }
       if (src.id === 'wyx') {
-        return searchWy(kw).then(function (list) {
+        var smart = function (list) {
           list.forEach(function (t) { t.sourceId = 'wyx'; t.sourceName = '网易云'; });
           return list;
+        };
+        return searchWy(kw).then(function (list) {
+          if (list.length) return smart(list);
+          // 网易云没结果时用酷我的检索兜底（仅取检索结果，界面不暴露该音源）
+          return searchKwSmart(kw).then(function (l2) {
+            l2.forEach(function (t) { t.sourceId = 'wyx'; t.sourceName = '网易云'; });
+            return l2;
+          });
         });
       }
       if (src.id === 'itunes') return searchItunes(kw);
@@ -574,7 +572,6 @@
     var src = findSource(sourceId) || findSource(track.sourceId);
     if (!src) return Promise.resolve({ url: track.url || '' });
     if (src.type === 'builtin') {
-      if (src.id === 'kw') return kwDirect(track.extras.songmid);
       if (src.id === 'wyx') return kwFallback(track.title, track.artist);
       return Promise.resolve({ url: track.url || '' });
     }
@@ -595,12 +592,11 @@
     var src = findSource(sourceId) || findSource(track.sourceId);
     if (!src) return Promise.resolve('');
     if (src.type === 'builtin') {
-      if (src.id === 'kw') {
-        return lrcFromKw(track.extras.songmid).then(function (t) {
-          return t || lrcByTitle(track.title, track.artist);
+      if (src.id === 'wyx') {
+        return lrcFromWy(track.extras.songmid).then(function (t) {
+          return t || lrcFromKw(track.extras.songmid) || lrcByTitle(track.title, track.artist);
         });
       }
-      if (src.id === 'wyx') return lrcFromWy(track.extras.songmid);
       return Promise.resolve('');
     }
     if (src.type === 'js') {
@@ -629,8 +625,83 @@
     return Promise.resolve('');
   }
 
+  // =====================================================================
+  // 五、网易云榜单与风格歌单
+  // =====================================================================
+  function httpsUrl(u) {
+    if (!u) return '';
+    return String(u).replace(/^http:\/\//i, 'https://');
+  }
+
+  function mapWyTrack(it) {
+    var album = it.album || it.al || {};
+    var artists = it.artists || it.ar || [];
+    var names = [];
+    for (var i = 0; i < artists.length; i++) {
+      if (artists[i] && artists[i].name) names.push(artists[i].name);
+    }
+    return {
+      id: 'wy_' + it.id,
+      title: clean(it.name),
+      artist: names.join(' / '),
+      album: clean(album.name || ''),
+      durationMs: it.duration || it.dt || 0,
+      cover: httpsUrl(album.picUrl || ''),
+      url: '', kind: 'online', sourceId: 'wyx', sourceName: '网易云',
+      extras: { platform: 'wy', songmid: String(it.id) }
+    };
+  }
+
+  function topLists() {
+    return fetchText('https://music.163.com/api/toplist', {
+      headers: { Referer: 'https://music.163.com/' }
+    }).then(function (t) {
+      var o = looseJson(t);
+      var list = (o && o.list) || [];
+      return list.map(function (x) {
+        return {
+          id: String(x.id), name: clean(x.name),
+          cover: httpsUrl(x.coverImgUrl || x.coverImageUrl || ''),
+          update: clean(x.updateFrequency || '')
+        };
+      }).filter(function (x) { return x.id && x.name; });
+    });
+  }
+
+  function playlistDetail(id) {
+    return fetchText('https://music.163.com/api/playlist/detail?id=' + enc(id), {
+      headers: { Referer: 'https://music.163.com/' }
+    }).then(function (t) {
+      var o = looseJson(t);
+      var r = (o && o.result) || {};
+      var tracks = (r.tracks || r.songs || []).map(mapWyTrack).filter(function (x) { return x.title; });
+      return {
+        id: String(id),
+        name: clean(r.name || ''),
+        cover: httpsUrl(r.coverImgUrl || ''),
+        desc: clean(r.description || ''),
+        tracks: tracks
+      };
+    });
+  }
+
+  function genrePlaylists(cat, limit) {
+    var url = 'https://music.163.com/api/playlist/list?cat=' + enc(cat) + '&order=hot&offset=0&limit=' + (limit || 3) + '&total=true';
+    return fetchText(url, { headers: { Referer: 'https://music.163.com/' } }).then(function (t) {
+      var o = looseJson(t);
+      var list = (o && o.playlists) || [];
+      return list.map(function (x) {
+        return {
+          id: String(x.id), name: clean(x.name), cover: httpsUrl(x.coverImgUrl || ''),
+          count: x.trackCount || 0, plays: x.playCount || 0, cat: cat
+        };
+      }).filter(function (x) { return x.id && x.name; });
+    });
+  }
+
   window.MT = window.MT || {};
   window.MT.Sources = {
+    topLists: topLists, playlistDetail: playlistDetail, genrePlaylists: genrePlaylists,
     BUILTIN: BUILTIN, allSources: allSources, findSource: findSource,
     search: search, resolve: resolve, lyric: lyric,
     label: LX_PLATFORM_LABEL

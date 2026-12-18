@@ -108,7 +108,10 @@
     custom: null,       // 手动调过的参数副本
     searchResults: [],
     searchBusy: false,
-    usingRaw: false
+    usingRaw: false,
+    listTracks: [],
+    listName: '',
+    homeLoaded: false
   };
 
   var A = {
@@ -245,6 +248,101 @@
         '<span class="pl-count">' + p.tracks.length + ' 首</span></span>' +
         '<span class="pl-count">›</span></button>';
     }).join('');
+  }
+
+  // =====================================================================
+  // 首页：排行榜歌单 / 风格歌单
+  // =====================================================================
+  var HOME_KEY = 'manting.home.v1';
+  var HOME_TTL = 30 * 60 * 1000;
+  var GENRES = ['华语', '欧美', '民谣', '电子', '摇滚', '古风', '轻音乐', '说唱', '爵士', 'ACG'];
+
+  function readHomeCache() {
+    try {
+      var o = JSON.parse(localStorage.getItem(HOME_KEY) || 'null');
+      if (o && o.at && Date.now() - o.at < HOME_TTL && o.ranks && o.genres) return o;
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  function writeHomeCache(ranks, genres) {
+    try {
+      localStorage.setItem(HOME_KEY, JSON.stringify({ at: Date.now(), ranks: ranks, genres: genres }));
+    } catch (e) { /* 配额满忽略 */ }
+  }
+
+  function railCard(item, kind) {
+    var cover = item.cover ? 'style="background-image:url(\'' + item.cover + '\')"' : '';
+    var sub = kind === 'rank' ? (item.update || '')
+      : (item.count ? item.count + ' 首' : '');
+    return '<button class="rail-card" data-' + (kind === 'rank' ? 'rank' : 'pl') + '="' + esc(item.id) + '" data-name="' + esc(item.name) + '">' +
+      '<div class="rc-cover" ' + cover + '></div>' +
+      '<div class="rc-name">' + esc(item.name) + '</div>' +
+      '<div class="rc-sub">' + esc(sub) + '</div></button>';
+  }
+
+  function renderHomeRails(data) {
+    var rank = data.ranks || [];
+    var genres = data.genres || [];
+    $('#rankRail').innerHTML = rank.length
+      ? rank.map(function (x) { return railCard(x, 'rank'); }).join('')
+      : '<div class="rail-loading">榜单没加载出来，点刷新重试</div>';
+    $('#genreRail').innerHTML = genres.length
+      ? genres.map(function (x) { return railCard(x, 'genre'); }).join('')
+      : '<div class="rail-loading">风格歌单没加载出来，点刷新重试</div>';
+  }
+
+  function loadHome(force) {
+    if (S.homeLoaded && !force) return;
+    var cached = !force && readHomeCache();
+    if (cached) {
+      S.homeLoaded = true;
+      renderHomeRails(cached);
+      return;
+    }
+    S.homeLoaded = true;
+    $('#rankRail').innerHTML = '<div class="rail-loading">加载中…</div>';
+    $('#genreRail').innerHTML = '<div class="rail-loading">加载中…</div>';
+
+    var rankTask = Sources.topLists().catch(function () { return []; });
+    var genreTasks = GENRES.map(function (cat) {
+      return Sources.genrePlaylists(cat, 2).catch(function () { return []; });
+    });
+
+    Promise.all([rankTask, Promise.all(genreTasks)]).then(function (res) {
+      var ranks = (res[0] || []).slice(0, 12);
+      var genres = [];
+      (res[1] || []).forEach(function (list) {
+        (list || []).forEach(function (x) { genres.push(x); });
+      });
+      renderHomeRails({ ranks: ranks, genres: genres });
+      if (ranks.length || genres.length) writeHomeCache(ranks, genres);
+    }).catch(function () {
+      renderHomeRails({ ranks: [], genres: [] });
+    });
+  }
+
+  // 打开歌单（榜单也是官方歌单）
+  function openPlaylist(id, name) {
+    S.listName = name || '歌单';
+    $('#listTitle').textContent = S.listName;
+    $('#listSub').textContent = '加载曲目…';
+    $('#listTracks').innerHTML = '';
+    showView('playlist');
+
+    Sources.playlistDetail(id).then(function (pl) {
+      S.listTracks = pl.tracks || [];
+      $('#listTitle').textContent = pl.name || S.listName;
+      $('#listSub').textContent = S.listTracks.length + ' 首 · 网易云歌单';
+      $('#listTracks').innerHTML = S.listTracks.map(function (t, i) {
+        return trackRow(t, i, 'list');
+      }).join('');
+      if (!S.listTracks.length) {
+        $('#listSub').textContent = '这个歌单暂时取不到曲目';
+      }
+    }).catch(function (e) {
+      $('#listSub').textContent = '加载失败：' + (e.message || e);
+    });
   }
 
   // =====================================================================
@@ -1045,14 +1143,39 @@
   // =====================================================================
   // 事件绑定
   // =====================================================================
+  function showView(name) {
+    S.view = name;
+    $$('.view').forEach(function (v) { v.hidden = v.getAttribute('data-view') !== name; });
+    $$('.tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
+    $('#main').scrollTop = 0;
+    if (name === 'effects') { renderPresets(); renderEq(); renderAdv(); renderFxLabels(); }
+    if (name === 'sources') renderSources();
+  }
+
   function switchTab(tab) {
     S.tab = tab;
-    $$('.view').forEach(function (v) { v.hidden = v.getAttribute('data-view') !== tab; });
-    $$('.tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === tab); });
-    $('#main').scrollTop = 0;
-    if (tab === 'effects') { renderPresets(); renderEq(); renderAdv(); renderFxLabels(); }
-    if (tab === 'sources') renderSources();
+    showView(tab);
   }
+
+  // 首页横滑卡片：点开歌单
+  $('#rankRail').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-rank]');
+    if (b) openPlaylist(b.getAttribute('data-rank'), b.getAttribute('data-name'));
+  });
+  $('#genreRail').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-pl]');
+    if (b) openPlaylist(b.getAttribute('data-pl'), b.getAttribute('data-name'));
+  });
+  $('#rankRefresh').addEventListener('click', function () {
+    localStorage.removeItem(HOME_KEY);
+    loadHome(true);
+    toast('正在刷新首页歌单');
+  });
+  $('#listBack').addEventListener('click', function () { switchTab('library'); });
+  $('#listPlayAll').addEventListener('click', function () {
+    if (!S.listTracks.length) { toast('这个歌单还没有曲目'); return; }
+    playTrack(S.listTracks[0], S.listTracks, 0);
+  });
 
   // 顶栏 / 导航
   $('#tabbar').addEventListener('click', function (e) {
@@ -1138,7 +1261,9 @@
     if (!row) return;
     var ctx = row.getAttribute('data-ctx');
     var idx = Number(row.getAttribute('data-idx'));
-    var list = ctx === 'search' ? S.searchResults : filteredTracks();
+    var list = ctx === 'search' ? S.searchResults
+      : ctx === 'list' ? S.listTracks
+      : filteredTracks();
     var track = list[idx];
     if (!track) return;
     if (more) {
@@ -1382,6 +1507,10 @@
       tracking = false;
       var dx = e.clientX - sx, dy = e.clientY - sy;
       if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+      if (S.view === 'playlist') {
+        if (dx > 0) switchTab('library');
+        return;
+      }
       var i = ORDER.indexOf(S.tab);
       if (dx < 0) i = Math.min(ORDER.length - 1, i + 1);
       else i = Math.max(0, i - 1);
@@ -1408,8 +1537,8 @@
     applyVolume(state.settings.volume == null ? 0.85 : state.settings.volume);
 
     // 首次使用的音源：内置 iTunes
-    if (!state.activeSourceId) {
-      state.activeSourceId = 'kw';
+    if (!state.activeSourceId || !Sources.findSource(state.activeSourceId)) {
+      state.activeSourceId = 'wyx';
       Store.save();
     }
 
@@ -1421,6 +1550,7 @@
     renderFxLabels();
     renderMini();
     switchTab('library');
+    loadHome(false);
 
     if (!state.settings.proxy) {
       state.settings.proxy = '/api/proxy';

@@ -42,6 +42,12 @@
         </div>
       </div>
 
+      <div class="rail-head"><h3>排行榜</h3><button class="mini-link" id="rankRefresh">刷新</button></div>
+      <div class="rail" id="rankRail"><div class="rail-loading">加载中…</div></div>
+
+      <div class="rail-head"><h3>风格电台</h3></div>
+      <div class="rail" id="genreRail"><div class="rail-loading">加载中…</div></div>
+
       <div class="entry-cards">
         <button class="entry" data-filter="all"><b id="cntAll">0</b><span>本地歌曲</span></button>
         <button class="entry" data-filter="fav"><b id="cntFav">0</b><span>我的收藏</span></button>
@@ -62,6 +68,19 @@
 
       <div id="trackList" class="track-list"></div>
       <p class="hint" id="libHint">还没有歌曲。点「选文件」导入本地音乐，或用「直链」添加一个音频地址。</p>
+    </section>
+
+    <!-- 榜单 / 歌单详情 -->
+    <section class="view" data-view="playlist" hidden>
+      <div class="list-head">
+        <button class="icon-btn" id="listBack">‹</button>
+        <div class="list-head-meta">
+          <div class="list-head-title" id="listTitle">歌单</div>
+          <div class="list-head-sub" id="listSub"></div>
+        </div>
+        <button class="ghost-btn" id="listPlayAll">播放全部</button>
+      </div>
+      <div id="listTracks" class="track-list"></div>
     </section>
 
     <!-- 搜索 -->
