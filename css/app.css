@@ -138,7 +138,8 @@ code { background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 4px; 
 .track.playing .t-title { color: var(--acc); }
 .t-cover {
   width: 44px; height: 44px; border-radius: 10px; flex: 0 0 auto;
-  background: var(--bg-3) center/cover no-repeat;
+  background-image: linear-gradient(150deg, #272b35, #14161c);
+  background-position: center; background-size: cover; background-repeat: no-repeat;
   display: grid; place-items: center; color: var(--txt-3); font-size: 16px;
   border: 1px solid var(--line);
 }
@@ -288,7 +289,9 @@ code { background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 4px; 
 @keyframes up { from { transform: translateY(6%); opacity: .4 } to { transform: none; opacity: 1 } }
 .player-bg {
   position: absolute; inset: -20%; z-index: 0;
-  background: center/cover no-repeat; filter: blur(70px) saturate(1.5) brightness(.42);
+  background-image: radial-gradient(64% 48% at 50% 18%, rgba(198, 242, 78, .12), transparent 72%);
+  background-position: center; background-size: cover; background-repeat: no-repeat;
+  filter: blur(70px) saturate(1.5) brightness(.42);
   transform: scale(1.15);
 }
 .player-inner {
@@ -303,7 +306,10 @@ code { background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 4px; 
 .cover-wrap { width: 100%; display: grid; place-items: center; }
 .cover {
   width: min(66vw, 320px, 40vh); aspect-ratio: 1;
-  border-radius: 22px; background: var(--bg-3) center/cover no-repeat;
+  border-radius: 22px;
+  background-image: radial-gradient(120% 120% at 22% 14%, rgba(198, 242, 78, .16), transparent 58%),
+    linear-gradient(155deg, #272b35, #16181f 52%, #0d0f14);
+  background-position: center; background-size: cover; background-repeat: no-repeat;
   box-shadow: 0 26px 60px rgba(0, 0, 0, .55);
   border: 1px solid rgba(255, 255, 255, .08);
   display: grid; place-items: center; font-size: 34px; color: var(--txt-3);

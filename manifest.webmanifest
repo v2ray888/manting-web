@@ -1,0 +1,14 @@
+{
+  "name": "慢听 ManTing",
+  "short_name": "慢听",
+  "description": "26 款音效的网络音乐播放器",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a0b0d",
+  "theme_color": "#0a0b0d",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
