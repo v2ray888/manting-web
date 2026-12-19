@@ -644,6 +644,18 @@
     renderFxLabels();
     $('#btnShuffle').classList.toggle('on', state.settings.shuffle === true);
     $('#btnRepeat').classList.toggle('on', state.settings.repeatMode === 'one');
+    syncAwake();
+  }
+
+  // 通知原生壳：播放中要拉起前台服务 + 唤醒锁，否则息屏后 JS 会被冻结
+  var lastAwake = null;
+  function syncAwake() {
+    var on = !!S.playing;
+    if (on === lastAwake) return;
+    lastAwake = on;
+    try {
+      if (window.AndroidBridge && AndroidBridge.keepAwake) AndroidBridge.keepAwake(on);
+    } catch (e) {}
   }
 
   function renderLyric() {
@@ -811,6 +823,59 @@
     });
   }
 
+  // ---------- 后台 / 息屏续播守护 ----------
+  // 息屏后浏览器可能拒绝 play()（NotAllowedError）或把定时器节流到分钟级，
+  // 于是"播完一首就停住"。策略：失败都记 pending，等回前台、用户一碰、或心跳再续播。
+  function retryPlaySoon(el, token, ms) {
+    setTimeout(function () {
+      if (token != null && token !== playToken) return;
+      if (!S.playing) return;
+      if (!el.paused) return;
+      el.play().catch(function () { S.pendingAuto = true; });
+    }, ms);
+  }
+
+  var resumeHooked = false;
+  function hookResume() {
+    if (resumeHooked) return;
+    resumeHooked = true;
+    var fire = function () { resumeIfPending(); };
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) return;
+      // 息屏可能把 AudioContext 挂起：回来先唤醒，否则"在放但没声"
+      try {
+        if (S.playing) {
+          var e = ensureEngine();
+          if (e && e.ctx && e.ctx.state !== 'running' && e.ctx.resume) e.ctx.resume();
+        }
+      } catch (_) {}
+      resumeIfPending();
+      renderPlayer();
+    });
+    ['pointerdown', 'touchstart', 'keydown', 'click'].forEach(function (ev) {
+      document.addEventListener(ev, fire, true);
+    });
+    // 心跳：后台被节流到 1 分钟一次也没关系，能救回来就行
+    setInterval(function () {
+      resumeIfPending();
+      var el = currentAudio();
+      if (!el) return;
+      if (el.ended && S.playing) {
+        var now = Date.now();
+        if (now - (S.lastEndAt || 0) > 3000) { S.lastEndAt = now; next(true); }
+      }
+    }, 2000);
+  }
+
+  function resumeIfPending() {
+    if (!S.pendingAuto || !S.playing) return;
+    var el = currentAudio();
+    if (!el) return;
+    if (!el.paused) { S.pendingAuto = false; return; }
+    if (!el.getAttribute('src')) return;
+    el.play().then(function () { S.pendingAuto = false; renderPlayer(); }).catch(function () {});
+  }
+
   function startPlayback(track, r, token) {
     S.quality = r.quality || (track.kind === 'local' ? 'lossless' : '');
     S.kbps = r.kbps || 0;
@@ -848,10 +913,18 @@
       var aborted = (e && e.name === 'AbortError') || /interrupted by a call to pause|play\(\) request was interrupted/i.test(msg);
       if (aborted) {
         // 切后台、连点下一首、音频焦点被抢都会触发，属正常中断：不弹错，稍后确认状态
-        setTimeout(function () {
-          if (token != null && token !== playToken) return;
-          if (S.playing && el.paused) el.play().catch(function () {});
-        }, 320);
+        S.pendingAuto = true;
+        retryPlaySoon(el, token, 320);
+        retryPlaySoon(el, token, 1500);   // 后台定时器被节流时的兜底
+        hookResume();
+        return;
+      }
+      if (e && (e.name === 'NotAllowedError' || /not allowed|user gesture/i.test(msg))) {
+        // 息屏/后台被拦下：记 pending，等回前台或用户一碰接着播，不打断体验
+        S.pendingAuto = true;
+        S.playing = true;
+        hookResume();
+        renderPlayer();
         return;
       }
       toast('无法播放：' + msg);
@@ -1048,8 +1121,13 @@
       $('#posDur').textContent = fmtTime(S.dur);
     });
     el.addEventListener('play', function () { if (el === currentAudio()) { S.playing = true; renderPlayer(); } });
+    el.addEventListener('playing', function () { if (el === currentAudio()) { S.pendingAuto = false; S.playing = true; } });
     el.addEventListener('pause', function () { if (el === currentAudio()) { S.playing = false; renderPlayer(); } });
-    el.addEventListener('ended', function () { if (el === currentAudio()) next(true); });
+    el.addEventListener('ended', function () {
+      if (el !== currentAudio()) return;
+      S.lastEndAt = Date.now();
+      next(true);
+    });
     el.addEventListener('error', function () {
       if (el !== currentAudio()) return;
       if (!el.getAttribute('src')) return;      // 主动清空 src 时不算失败
@@ -1060,6 +1138,7 @@
   }
   bindAudio(A.fx);
   bindAudio(A.raw);
+  hookResume();
 
   // ---------- 歌词加载 ----------
   function loadLyrics(track) {
