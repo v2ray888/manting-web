@@ -112,6 +112,12 @@
     quality: '',
     kbps: 0,
     failStreak: 0,
+    cacheTrack: null,
+    cacheSrc: '',
+    cacheQuality: '',
+    cacheKbps: 0,
+    cacheTried: false,
+    cacheHit: false,
     listTracks: [],
     listName: '',
     homeLoaded: false
@@ -596,9 +602,24 @@
         if (!blob) throw new Error('本地文件已丢失，请重新导入');
         releaseUrl();
         currentUrlObj = URL.createObjectURL(blob);
-        return { url: currentUrlObj, canFx: true };
+        return { url: currentUrlObj, canFx: true, quality: 'lossless' };
       });
     }
+    // 先看离线缓存，命中就直接本地播放，不碰网络
+    if (window.MT && MT.Cache && track.kind === 'online') {
+      return MT.Cache.getAny(track).then(function (hit) {
+        if (hit) {
+          releaseUrl();
+          currentUrlObj = hit.url;
+          return { url: hit.url, canFx: true, quality: hit.quality, kbps: hit.kbps, cached: true };
+        }
+        return resolveOnline(track);
+      }, function () { return resolveOnline(track); });
+    }
+    return resolveOnline(track);
+  }
+
+  function resolveOnline(track) {
     var p = (state.settings.proxy || '/api/proxy').trim();
     var rawUrl = track.url || '';
     var chain;
@@ -625,6 +646,13 @@
   function startPlayback(track, r) {
     S.quality = r.quality || (track.kind === 'local' ? 'lossless' : '');
     S.kbps = r.kbps || 0;
+    // 供「听满 30 秒自动缓存」使用：保存的是经代理的地址，缓存命中时不再重复存
+    S.cacheTrack = r.cached ? null : track;
+    S.cacheSrc = r.cached ? '' : (r.url || '');
+    S.cacheQuality = S.quality;
+    S.cacheKbps = S.kbps;
+    S.cacheTried = false;
+    S.cacheHit = !!r.cached;
     var useFx = S.fxOn && r.canFx;
     // 两个 audio 元素互斥：fx 走 Web Audio 链路，raw 直出
     var el;
@@ -755,6 +783,13 @@
       $('#posNow').textContent = fmtTime(S.pos);
       $('#seekBar').value = S.dur ? Math.round((S.pos / S.dur) * 1000) : 0;
       syncLyric(false);
+      if (S.pos > 30 && S.cacheSrc && !S.cacheTried && S.cacheTrack && window.MT && MT.Cache) {
+        S.cacheTried = true;
+        var ct = S.cacheTrack, cs = S.cacheSrc, cq = S.cacheQuality, ck = S.cacheKbps;
+        MT.Cache.save(ct, cs, cq, ck).then(function (ok) {
+          if (ok) toast('已缓存到本地，重听不再耗流量', 1800);
+        });
+      }
     });
     el.addEventListener('loadedmetadata', function () {
       if (el !== currentAudio()) return;
@@ -1009,13 +1044,45 @@
       '<input type="text" id="setProxy" placeholder="https://manting-proxy.xxx.workers.dev/" value="' + esc(state.settings.proxy || '') + '">' +
       '<label>音量 <span id="volLabel">' + vol + '%</span></label>' +
       '<input type="range" id="setVol" min="0" max="100" value="' + vol + '" style="width:100%">' +
-      '<label>歌词整体偏移</label>' +
+      '<label>离线缓存 <span id="cacheStat">读取中…</span></label>' +
+      '<p style="margin:0 0 6px;font-size:12px;opacity:.65">听满 30 秒的歌会自动存到本机，重听不再走网络、省流量。</p>' +
+      '<div class="modal-actions" style="justify-content:space-between">' +
+      '<button class="ghost-btn" data-x="cacheLimit">上限 1.5 GB</button>' +
+      '<button class="ghost-btn" data-x="cacheClear">清空缓存</button></div>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="export">导出备份</button>' +
       '<button class="ghost-btn" data-x="wipe">清空数据</button></div>' +
       '<div class="modal-actions"><button class="ghost-btn" data-x="cancel">关闭</button>' +
       '<button class="primary-btn" data-x="ok">保存</button></div>',
       function (card) {
+        // ---- 离线缓存 ----
+        var LIMITS = [512 * 1024 * 1024, 1536 * 1024 * 1024, 3 * 1024 * 1024 * 1024];
+        function fmtBytes(n) {
+          if (!n) return '0 MB';
+          if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+          return Math.round(n / 1024 / 1024) + ' MB';
+        }
+        function refreshCacheStat() {
+          var el = card.querySelector('#cacheStat');
+          if (!el) return;
+          if (!window.MT || !MT.Cache) { el.textContent = '当前浏览器不支持'; return; }
+          el.textContent = '统计中…';
+          MT.Cache.stats().then(function (st) {
+            var t = card.querySelector('#cacheStat');
+            if (!t) return;
+            t.textContent = '已用 ' + fmtBytes(st.bytes) + ' / ' + fmtBytes(st.limit) + ' · ' + st.count + ' 首';
+            var lb = card.querySelector('[data-x="cacheLimit"]');
+            if (lb) lb.textContent = '上限 ' + fmtBytes(st.limit);
+            if (window.navigator && navigator.storage && navigator.storage.estimate) {
+              navigator.storage.estimate().then(function (e) {
+                var t2 = card.querySelector('#cacheStat');
+                if (t2 && e && e.quota) t2.textContent += '（可用 ' + fmtBytes(e.quota) + '）';
+              }).catch(function () {});
+            }
+          });
+        }
+        refreshCacheStat();
+
         var volEl = $('#setVol');
         volEl.addEventListener('input', function () {
           $('#volLabel').textContent = volEl.value + '%';
@@ -1023,6 +1090,22 @@
         });
         card.addEventListener('click', function (e) {
           var x = e.target.getAttribute('data-x');
+          if (x === 'cacheClear') {
+            if (!confirm('清空已缓存的歌曲？')) return;
+            MT.Cache.clear().then(function (n) {
+              toast('已清理 ' + n + ' 首缓存');
+              refreshCacheStat();
+            });
+            return;
+          }
+          if (x === 'cacheLimit') {
+            var cur = MT.Cache.limit();
+            var i = LIMITS.indexOf(cur);
+            var next = LIMITS[(i + 1) % LIMITS.length];
+            MT.Cache.setLimit(next);
+            refreshCacheStat();
+            return;
+          }
           if (x === 'cancel') closeModal();
           if (x === 'export') {
             var data = JSON.stringify({ state: state, lyrics: '略' }, null, 1);
