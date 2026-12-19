@@ -8,6 +8,7 @@
 
 const ALLOWED_HOSTS = [
   'music.163.com',
+  'music-api.gdstudio.xyz',
   'music.126.net',
   'kuwo.cn',
   'kugou.com',

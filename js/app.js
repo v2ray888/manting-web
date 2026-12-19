@@ -109,6 +109,9 @@
     searchResults: [],
     searchBusy: false,
     usingRaw: false,
+    quality: '',
+    kbps: 0,
+    failStreak: 0,
     listTracks: [],
     listName: '',
     homeLoaded: false
@@ -466,13 +469,15 @@
     $('#miniPlay').textContent = S.playing ? '❚❚' : '▶';
   }
 
+  var QUALITY_LABEL = { lossless: 'FLAC 无损', '320': '320K', '128': '128K', low: '低码率' };
   function renderPlayer() {
     var t = currentTrack();
     var cover = $('#playerCover'), bg = $('#playerBg');
     if (t) {
       $('#pmTitle').textContent = t.title || '—';
       $('#pmSub').textContent = [t.artist, t.album].filter(Boolean).join(' · ') || t.sourceName || '';
-      $('#playerSrc').textContent = t.kind === 'local' ? '本地音乐' : (t.sourceName || '在线音源');
+      var ql = t.kind === 'local' ? '本地' : (QUALITY_LABEL[S.quality] || '');
+      $('#playerSrc').textContent = (t.kind === 'local' ? '本地音乐' : (t.sourceName || '在线音源')) + (ql ? ' · ' + ql : '');
       cover.style.backgroundImage = t.cover ? 'url("' + t.cover + '")' : '';
       cover.textContent = t.cover ? '' : '♪';
       bg.style.backgroundImage = t.cover ? 'url("' + t.cover + '")' : '';
@@ -564,7 +569,10 @@
     renderPlayer();
     setLoading(true);
 
-    resolveUrl(track).then(function (r) {
+    var timed = new Promise(function (_, rej) {
+      setTimeout(function () { rej(new Error('解析超时')); }, 12000);
+    });
+    Promise.race([resolveUrl(track), timed]).then(function (r) {
       if (token !== playToken) return;
       setLoading(false);
       if (!r || !r.url) { toast('这首暂无可用音源，换一首试试'); return; }
@@ -572,7 +580,11 @@
     }).catch(function (e) {
       if (token !== playToken) return;
       setLoading(false);
-      toast(e && e.message ? e.message : '播放失败，换一首试试', 3200);
+      if (e && e.message && /本地文件/.test(e.message)) {
+        toast(e.message, 3200);
+        return;
+      }
+      skipBroken();
     });
   }
 
@@ -593,23 +605,26 @@
     if (needResolve(track) || !rawUrl) {
       chain = Sources.resolve(track.sourceId, track).then(function (r) {
         if (!r || !r.url) throw new Error('音源没有返回地址');
-        return r.url;
+        return { url: r.url, quality: r.quality || '', kbps: r.kbps || 0, via: r.via || '' };
       });
     } else {
-      chain = Promise.resolve(rawUrl);
+      chain = Promise.resolve({ url: rawUrl });
     }
-    return chain.then(function (url) {
+    return chain.then(function (o) {
+      var url = o.url;
       var isHttp = /^https?:/i.test(url);
-      if (isHttp && p) return { url: proxify(url), canFx: true, real: url };
+      if (isHttp && p) return { url: proxify(url), canFx: true, real: url, quality: o.quality, kbps: o.kbps };
       if (isHttp && !p) {
         toast('未配置代理：可直接播放但音效无效', 3200);
-        return { url: url, canFx: false, real: url };
+        return { url: url, canFx: false, real: url, quality: o.quality, kbps: o.kbps };
       }
-      return { url: url, canFx: true };
+      return { url: url, canFx: true, quality: o.quality, kbps: o.kbps };
     });
   }
 
   function startPlayback(track, r) {
+    S.quality = r.quality || (track.kind === 'local' ? 'lossless' : '');
+    S.kbps = r.kbps || 0;
     var useFx = S.fxOn && r.canFx;
     // 两个 audio 元素互斥：fx 走 Web Audio 链路，raw 直出
     var el;
@@ -672,6 +687,36 @@
     renderPlayer();
   }
 
+  var AUTO_SKIP_MAX = 5;
+  var lastSkipAt = 0;
+
+  /** 某首歌拿不到音源 / 加载失败时，自动跳到下一首并继续播放 */
+  function skipBroken(quiet) {
+    if (!S.queue || !S.queue.length) return;
+    var now = Date.now();
+    if (now - lastSkipAt < 700) return;   // 同一个错误连发时只跳一次
+    lastSkipAt = now;
+    if (S.failStreak == null) S.failStreak = 0;
+    S.failStreak++;
+    if (S.failStreak > AUTO_SKIP_MAX) {
+      S.failStreak = 0;
+      S.playing = false;
+      renderPlayer();
+      toast('连着 ' + AUTO_SKIP_MAX + ' 首都播不了，检查一下网络或换个音源', 4000);
+      return;
+    }
+    if (!quiet) toast('这首没拿到音源，自动下一首', 1500);
+    var i;
+    if (state.settings.shuffle === true && S.queue.length > 1) {
+      i = Math.floor(Math.random() * S.queue.length);
+      if (i === S.index) i = (i + 1) % S.queue.length;
+    } else {
+      i = S.index + 1;
+      if (i >= S.queue.length) i = 0;
+    }
+    playTrack(S.queue[i], S.queue, i);
+  }
+
   function next(auto) {
     if (!S.queue.length) return;
     var shuffle = state.settings.shuffle === true;
@@ -713,6 +758,7 @@
     });
     el.addEventListener('loadedmetadata', function () {
       if (el !== currentAudio()) return;
+      S.failStreak = 0;
       S.dur = el.duration || 0;
       $('#posDur').textContent = fmtTime(S.dur);
     });
@@ -721,12 +767,10 @@
     el.addEventListener('ended', function () { if (el === currentAudio()) next(true); });
     el.addEventListener('error', function () {
       if (el !== currentAudio()) return;
-      var err = el.error;
-      var msg = '音频加载失败';
-      if (err) msg += '（code ' + err.code + '）';
-      toast(msg + '，检查代理或链接', 3200);
+      if (!el.getAttribute('src')) return;      // 主动清空 src 时不算失败
       S.playing = false;
       renderPlayer();
+      skipBroken();
     });
   }
   bindAudio(A.fx);
