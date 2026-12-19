@@ -862,11 +862,78 @@
     // 歌词
     loadLyrics(track);
     prewarmNext();
+    precacheAhead();
     addRecent(track);
     updateMediaSession(track);
     renderPlayer();
     renderLibrary();
     if (S.tab === 'search') renderSearch();
+  }
+
+  // =====================================================================
+  // 播放队列预缓存：开播后把队列里后面几首整首下好，切歌不用等网络
+  // =====================================================================
+  var PRECACHE_AHEAD = 3;
+  var pcTimer = null;
+  var pcRunning = false;
+  var pcToken = -1;
+
+  // 省流量模式、2G/3G 下不预缓存
+  function precacheNetOk() {
+    var c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (!c) return true;
+    if (c.saveData) return false;
+    return !/^(slow-2g|2g|3g)$/.test(String(c.effectiveType || ''));
+  }
+
+  function precacheAhead() {
+    if (pcRunning) return;
+    if (state.settings.precache === false) return;
+    if (!window.MT || !MT.Cache) return;
+    if (!precacheNetOk()) return;
+    if (!S.queue || S.queue.length < 2) return;
+    if (pcTimer) clearTimeout(pcTimer);
+    pcTimer = setTimeout(pcRun, 5000);   // 等当前这首缓冲稳了再动手
+  }
+
+  function pcCandidates() {
+    var out = [], n = S.queue.length;
+    for (var i = 1; i <= PRECACHE_AHEAD; i++) {
+      var t = S.queue[(S.index + i) % n];
+      if (t && t.kind === 'online') out.push(t);
+    }
+    return out;
+  }
+
+  function pcRun() {
+    if (pcRunning) return;
+    if (state.settings.precache === false) return;
+    var list = pcCandidates();
+    if (!list.length) return;
+    pcRunning = true;
+    pcToken = playToken;
+    var i = 0;
+    var proxy = (state.settings.proxy || '/api/proxy').trim();
+
+    function stop() { pcRunning = false; }
+
+    function step() {
+      if (i >= list.length) return stop();
+      if (pcToken !== playToken) return stop();              // 已经切到别的队列
+      if (state.settings.precache === false) return stop();
+      var t = list[i++];
+      if (!window.MT || !MT.Cache) return stop();
+      MT.Cache.getAny(t).then(function (hit) {
+        if (hit) return null;                                 // 已经有了
+        return Sources.resolve(t.sourceId, t).then(function (r) {
+          if (!r || !r.url) return null;
+          var url = /^https?:/i.test(r.url) && proxy ? proxify(r.url) : r.url;
+          return MT.Cache.save(t, url, r.quality || '', r.kbps || 0);
+        });
+      }).catch(function () { /* 失败就算了，别影响播放 */ })
+        .then(function () { setTimeout(step, 1500); });        // 串行慢跑，不和正在播的抢带宽
+    }
+    step();
   }
 
   // 预取下一首的播放地址，切歌/自动下一首时几乎无等待
@@ -1228,9 +1295,11 @@
       '<label>音量 <span id="volLabel">' + vol + '%</span></label>' +
       '<input type="range" id="setVol" min="0" max="100" value="' + vol + '" style="width:100%">' +
       '<label>离线缓存 <span id="cacheStat">读取中…</span></label>' +
-      '<p style="margin:0 0 6px;font-size:12px;opacity:.65">听满 30 秒的歌会自动存到本机，重听不再走网络、省流量。</p>' +
+      '<p style="margin:0 0 6px;font-size:12px;opacity:.65">听满 30 秒的歌会自动存到本机；「预缓存」会在开播后把队列里后面几首也提前下好，切歌零等待。</p>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="cacheLimit">上限 1.5 GB</button>' +
+      '<button class="ghost-btn" data-x="precache">预缓存：开</button></div>' +
+      '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="cacheClear">清空缓存</button></div>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="export">导出备份</button>' +
@@ -1256,6 +1325,8 @@
             t.textContent = '已用 ' + fmtBytes(st.bytes) + ' / ' + fmtBytes(st.limit) + ' · ' + st.count + ' 首';
             var lb = card.querySelector('[data-x="cacheLimit"]');
             if (lb) lb.textContent = '上限 ' + fmtBytes(st.limit);
+            var pb = card.querySelector('[data-x="precache"]');
+            if (pb) pb.textContent = '预缓存：' + (state.settings.precache === false ? '关' : '开');
             if (window.navigator && navigator.storage && navigator.storage.estimate) {
               navigator.storage.estimate().then(function (e) {
                 var t2 = card.querySelector('#cacheStat');
@@ -1279,6 +1350,14 @@
               toast('已清理 ' + n + ' 首缓存');
               refreshCacheStat();
             });
+            return;
+          }
+          if (x === 'precache') {
+            state.settings.precache = state.settings.precache === false;
+            Store.save();
+            refreshCacheStat();
+            toast(state.settings.precache ? '已开启预缓存：开播后自动下好后面几首' : '已关闭预缓存', 2200);
+            if (state.settings.precache) precacheAhead();
             return;
           }
           if (x === 'cacheLimit') {
