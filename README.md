@@ -2,7 +2,7 @@
 
 把 Android 版「慢听 ManTing」播放器搬到浏览器：26 款音效、歌单、滚动歌词、划屏切歌、本地文件与在线音源全部可用。纯前端 + Cloudflare Pages（含一个同源代理 Function），不需要服务器。
 
-线上地址：<https://manting.pages.dev>
+线上地址：<https://mt.888706.xyz>
 
 ---
 
@@ -14,8 +14,28 @@
 - 风格 9：动感电音、摇滚现场、prado、prado·厚声、prado·甜声、复古、民谣、影院、夜间
 - 车机 9：法拉利、劳斯莱斯、兰博基尼、保时捷、奔驰、迈巴赫、宾利、宝马 M、特斯拉
 
-音效链路完全用 Web Audio 复刻 Android 的 DSP 顺序：
-10 段参量 EQ → 低频搁架 + 谐波激励 → 临场感三节点 → M/S 声场宽度 + 对侧延时串音 → 卷积混响（程序生成 IR）→ 三段压缩 + 补偿增益 → 软饱和 → 软限幅。
+音效链路不再用 Web Audio 节点「拼近似」，而是**把 Android 的 Kotlin `DspEngine` 逐样本移植进 AudioWorklet**，浏览器里跑的是同一套浮点算法（44.1/48kHz 均可用，默认锁 48kHz 与 Android 一致）：
+
+10 段参量 EQ（31Hz–16kHz, Q=1.41）→ 低频搁架 + 谐波激励 → 清澈人声（presence/mud/air + 中置人声聚焦压缩 + de-esser 齿音抑制）→ 暖度软饱和 → M/S 宽度 + 3D 环绕（对侧延时 + 早期反射）→ 分块 FFT 卷积混响（BLOCK=1024 / FFT=2048，IR 程序合成，含 Freeverb 式随机数复刻）→ 动态等响补偿 → 三频 LR4 分频压缩（180Hz / 4kHz）→ 输出增益 → 软限幅（0.82→0.99）。
+
+移植正确性用 Kotlin 与 JS 对同一段确定性测试信号**逐样本对拍**验收，最大误差 -75dB（不可闻）：
+
+| 模块 | 最大误差 |
+| --- | --- |
+| flat（直通） | 0 |
+| EQ | 5.96e-8 |
+| 低频激励 | 1.19e-7 |
+| 人声聚焦 | 1.05e-5 |
+| 声场宽度 | 4.4e-6 |
+| 3D 环绕 | 1.52e-6 |
+| 卷积混响 | 3.73e-6 |
+| 等响补偿 | 1.44e-5 |
+| 三频压缩 | 1.79e-7 |
+| 暖度/增益 | 5.96e-8 |
+| 组合（汽水 / 兰博基尼） | 8.52e-5 / 1.79e-4 |
+
+混响 IR 在主线程空闲时预合成后传入 worklet，避免音频线程首次生成时停顿；AudioWorklet 不可用时自动回退到原来的节点链。
+源码：`js/dsp-core.js`（算法本体）、`js/dsp-processor.js`（AudioWorklet 胶水）。
 
 滑块可以直接改 EQ（10 段）和进阶参数（低频、人声清晰、声场宽度、环绕、混响量、空间大小、动态压缩、等响补偿、暖度、增益），改动即时可听。
 
@@ -78,6 +98,11 @@
 
 ---
 
+## 域名
+
+- 正式域名：`mt.888706.xyz`（CNAME → `manting.pages.dev`）
+- 备用域名：`manting.pages.dev`
+
 ## 部署
 
 ```bash
@@ -104,7 +129,9 @@ cd worker && npx wrangler deploy
 index.html            单页外壳
 css/app.css           深色主题、移动优先
 js/presets.js         26 款音效参数（由 Android Presets.kt 导出）
-js/audio.js           Web Audio 音效引擎
+js/audio.js           音效引擎（AudioWorklet 优先，节点链回退）
+js/dsp-core.js        Kotlin DspEngine 的逐样本移植
+js/dsp-processor.js   AudioWorklet 胶水（registerProcessor('mt-dsp')）
 js/sources.js         音源引擎（内置接口 / 洛雪适配 / JSON 模板 / 脚本运行时）
 js/lx-worker.js       洛雪脚本运行时（Web Worker，含 lx 对象与工具函数）
 js/lrc.js             LRC 解析

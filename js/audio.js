@@ -66,6 +66,14 @@
     this.volume = 0.85;
     this._ir = null;
     this._n = null;
+    this.useWorklet = false;
+    this.aw = null;
+    this._coreP = null;
+    this._irCache = {};
+  }
+
+  function q10(v) {
+    return Math.round(Math.min(Math.max(typeof v === 'number' ? v : 0, 0), 1) * 10) / 10;
   }
 
   AudioEngine.prototype.attach = function (audioEl) {
@@ -86,7 +94,13 @@
     }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) throw new Error('当前浏览器不支持 Web Audio');
-    var ctx = new AC({ latencyHint: 'playback' });
+    var ctx;
+    try {
+      // 与 Android 端一致跑 48kHz，避免浏览器自行重采样导致高频细节差异
+      ctx = new AC({ latencyHint: 'playback', sampleRate: 48000 });
+    } catch (e) {
+      ctx = new AC({ latencyHint: 'playback' });
+    }
     this.ctx = ctx;
     this._build(ctx);
     return ctx;
@@ -268,12 +282,123 @@
 
     this.built = true;
     this._ir = null;
+    this._initWorklet();
+  };
+
+  /** 载入 AudioWorklet（与 Android DspEngine 同一套算法）；失败则保留节点链回退。 */
+  AudioEngine.prototype._initWorklet = function () {
+    var self = this, ctx = this.ctx;
+    if (!ctx || !ctx.audioWorklet || typeof window.AudioWorkletNode === 'undefined') return;
+    if (this._awP) return this._awP;
+    this._awP = ctx.audioWorklet.addModule('js/dsp-processor.js').then(function () {
+      var node = new AudioWorkletNode(ctx, 'mt-dsp', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        channelCount: 2,
+        channelCountMode: 'explicit',
+        channelInterpretation: 'speakers'
+      });
+      self.aw = node;
+      try { self.src.disconnect(); } catch (e) { /* 未连接时忽略 */ }
+      self.src.connect(node);
+      node.connect(self._n.analyser);
+      self.useWorklet = true;
+      if (self.preset) self.apply(self.preset);
+      self._prewarm();
+      return node;
+    }).catch(function (e) {
+      if (self.aw) {
+        if (window.console) console.warn('[manting] 音效预热出错（不影响音效）', e);
+        return;
+      }
+      self.useWorklet = false;
+      if (window.console) console.warn('[manting] AudioWorklet 不可用，使用节点链', e);
+    });
+    return this._awP;
+  };
+
+  AudioEngine.prototype._core = function () {
+    if (!this._coreP) this._coreP = import('./dsp-core.js');
+    return this._coreP;
+  };
+
+  AudioEngine.prototype._getIr = function (size, damp) {
+    if (!this.ctx) return null;
+    var key = this.ctx.sampleRate + '_' + q10(size) + '_' + q10(damp);
+    return this._irCache[key] || null;
+  };
+
+  /** 空闲时把各预设用到的混响 IR 先在主线程算好，避免切音效时音频线程停顿。 */
+  AudioEngine.prototype._prewarm = function () {
+    var self = this;
+    if (this._warmStarted) return;
+    this._warmStarted = true;
+    var list = window.MT_PRESETS || (window.MT && window.MT.PRESETS) || [];
+    var seen = {}, jobs = [];
+    list.forEach(function (p) {
+      var sz = p.reverbSize == null ? 0.6 : p.reverbSize;
+      var dp = p.reverbDamp == null ? 0.45 : p.reverbDamp;
+      var k = q10(sz) + '/' + q10(dp);
+      if (!seen[k]) { seen[k] = 1; jobs.push([sz, dp]); }
+    });
+    var idle = window.requestIdleCallback
+      ? function (fn) { window.requestIdleCallback(fn, { timeout: 1200 }); }
+      : function (fn) { setTimeout(fn, 120); };
+    function step() {
+      if (!jobs.length || !self.ctx) return;
+      var j = jobs.shift();
+      self._core().then(function (m) {
+        var fs = self.ctx.sampleRate;
+        var key = fs + '_' + q10(j[0]) + '_' + q10(j[1]);
+        if (!self._irCache[key]) {
+          try { self._irCache[key] = m.buildIrSamples(fs, j[0], j[1]); } catch (e) { /* 忽略单个失败 */ }
+        }
+        idle(step);
+      }).catch(function () {});
+    }
+    setTimeout(function () { idle(step); }, 600);
   };
 
   /** 应用一组预设参数（对应 EffectParams）。 */
   AudioEngine.prototype.apply = function (p) {
     if (!this.ctx) return;
     this.preset = p;
+    if (this.useWorklet && this.aw) {
+      var sz = p.reverbSize == null ? 0.6 : p.reverbSize;
+      var dp = p.reverbDamp == null ? 0.45 : p.reverbDamp;
+      var ir = this._getIr(sz, dp);
+      if (!ir) {
+        var self = this;
+        this._core().then(function (m) {
+          var key = self.ctx.sampleRate + '_' + q10(sz) + '_' + q10(dp);
+          if (!self._irCache[key]) self._irCache[key] = m.buildIrSamples(self.ctx.sampleRate, sz, dp);
+          if (self.preset === p) self.apply(p);
+        }).catch(function () {});
+      }
+      this.aw.port.postMessage({
+        type: 'params',
+        params: {
+          enabled: p.enabled === false ? false : true,
+          presetId: p.id || 'custom',
+          eq: (p.eq || []).slice(),
+          bassBoost: p.bassBoost || 0,
+          clarity: p.clarity || 0,
+          width: p.width || 0,
+          surround: p.surround || 0,
+          reverb: p.reverb || 0,
+          reverbSize: sz,
+          reverbDamp: dp,
+          compressor: p.compressor || 0,
+          loudness: p.loudness || 0,
+          warmth: p.warmth || 0,
+          gainDb: p.gainDb || 0
+        },
+        volume: this.audio ? this.audio.volume : 1,
+        ir: ir || null
+      });
+      return;
+    }
     var n = this._n, ctx = this.ctx, t = ctx.currentTime, k = 0.03;
 
     for (var i = 0; i < n.eq.length; i++) {
@@ -356,6 +481,16 @@
   /** 关闭音效：等响一条平直曲线。 */
   AudioEngine.prototype.bypass = function () {
     if (!this.ctx) return;
+    if (this.useWorklet && this.aw) {
+      this.preset = { enabled: false, reverbSize: 0.6, reverbDamp: 0.45 };
+      this.aw.port.postMessage({
+        type: 'params',
+        params: { enabled: false, presetId: 'flat', eq: [] },
+        volume: this.audio ? this.audio.volume : 1,
+        ir: null
+      });
+      return;
+    }
     var flat = {
       eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       bassBoost: 0, clarity: 0, width: 0, surround: 0,
@@ -368,6 +503,10 @@
   AudioEngine.prototype.setVolume = function (v) {
     if (this.audio) this.audio.volume = v;
     this.volume = v;
+    if (this.useWorklet && this.aw) {
+      this.aw.port.postMessage({ type: 'volume', volume: v });
+      return;
+    }
     if (this.preset) this.applyLoudness(this.preset.loudness || 0);
   };
 
