@@ -617,7 +617,8 @@
       if (token !== playToken) return;
       setLoading(false);
       if (!r || !r.url) { toast('这首暂无可用音源，换一首试试'); return; }
-      startPlayback(track, r);
+      if (!playableUrl(r.url)) { skipBroken(); return; }
+      startPlayback(track, r, token);
     }).catch(function (e) {
       if (token !== playToken) return;
       setLoading(false);
@@ -630,6 +631,23 @@
   }
 
   var playToken = 0;
+
+  // 有些源会把分享短链当音频地址返回，这种直接判死，别喂给 audio
+  var SHORT_LINK_HOSTS = ['goo.gl', 't.cn', 'bit.ly', 'dwz.cn', 'url.cn', 'suo.im', 'sourl.cn', 'xhslink.com'];
+
+  function playableUrl(url) {
+    var u = String(url || '');
+    if (/^(blob|data):/i.test(u)) return true;
+    // 走代理时是 /api/proxy?url=<真实地址>，要判断真实地址的域名
+    var m = /[?&]url=([^&]+)/.exec(u);
+    var target = m ? decodeURIComponent(m[1]) : u;
+    if (target.charAt(0) === '/' ) return true;
+    if (!/^https?:\/\//i.test(target)) return false;
+    var host = '';
+    try { host = new URL(target, location.href).hostname.toLowerCase(); } catch (e) { return false; }
+    if (!host) return false;
+    return SHORT_LINK_HOSTS.indexOf(host) < 0;
+  }
 
   function resolveUrl(track) {
     if (track.kind === 'local') {
@@ -678,7 +696,7 @@
     });
   }
 
-  function startPlayback(track, r) {
+  function startPlayback(track, r, token) {
     S.quality = r.quality || (track.kind === 'local' ? 'lossless' : '');
     S.kbps = r.kbps || 0;
     // 供「听满 30 秒自动缓存」使用：保存的是经代理的地址，缓存命中时不再重复存
@@ -709,7 +727,22 @@
 
     if (useFx) pushFx();
     var p = el.play();
-    if (p && p.catch) p.catch(function (e) { toast('无法播放：' + (e.message || e)); S.playing = false; renderPlayer(); });
+    if (p && p.catch) p.catch(function (e) {
+      if (token != null && token !== playToken) return;      // 早切到别的歌了
+      var msg = String((e && e.message) || e);
+      var aborted = (e && e.name === 'AbortError') || /interrupted by a call to pause|play\(\) request was interrupted/i.test(msg);
+      if (aborted) {
+        // 切后台、连点下一首、音频焦点被抢都会触发，属正常中断：不弹错，稍后确认状态
+        setTimeout(function () {
+          if (token != null && token !== playToken) return;
+          if (S.playing && el.paused) el.play().catch(function () {});
+        }, 320);
+        return;
+      }
+      toast('无法播放：' + msg);
+      S.playing = false;
+      renderPlayer();
+    });
 
     // 歌词
     loadLyrics(track);
