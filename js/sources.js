@@ -1072,20 +1072,74 @@
     });
   }
 
+  // 老接口 /api/playlist/detail 只回 10 首预览，完整曲目要拿 trackIds 再分批查
+  var TRACK_CHUNK = 40;      // song/detail 一次 40 个 id 最稳
+  var TRACK_MAX_CHUNK = 9;   // 最多取 360 首，超出的长歌单先不追
+
+  function fetchSongsChunk(ids) {
+    var url = 'https://music.163.com/api/song/detail?ids=[' + ids.join(',') + ']';
+    return fetchText(url, { headers: { Referer: 'https://music.163.com/' } })
+      .then(function (t) {
+        var d = looseJson(t);
+        return (d && d.songs) || [];
+      })
+      .catch(function () { return []; });
+  }
+
   function playlistDetail(id) {
-    return fetchText('https://music.163.com/api/playlist/detail?id=' + enc(id), {
+    return fetchText('https://music.163.com/api/v6/playlist/detail?id=' + enc(id) + '&n=1000&s=0', {
       headers: { Referer: 'https://music.163.com/' }
     }).then(function (t) {
       var o = looseJson(t);
-      var r = (o && o.result) || {};
-      var tracks = (r.tracks || r.songs || []).map(mapWyTrack).filter(function (x) { return x.title; });
-      return {
+      var r = (o && o.playlist) || (o && o.result) || {};
+      var preview = (r.tracks || r.songs || []).map(mapWyTrack).filter(function (x) { return x.title; });
+      var ids = (r.trackIds || []).map(function (x) { return x && x.id; }).filter(Boolean);
+      var meta = {
         id: String(id),
         name: clean(r.name || ''),
         cover: httpsUrl(r.coverImgUrl || ''),
         desc: clean(r.description || ''),
-        tracks: tracks
+        total: r.trackCount || ids.length || preview.length
       };
+      if (!ids.length) {
+        meta.tracks = preview;
+        return meta;
+      }
+      var chunks = [];
+      for (var i = 0; i < ids.length && chunks.length < TRACK_MAX_CHUNK; i += TRACK_CHUNK) {
+        chunks.push(ids.slice(i, i + TRACK_CHUNK));
+      }
+      return Promise.all(chunks.map(fetchSongsChunk)).then(function (groups) {
+        var out = [];
+        var seen = {};
+        groups.forEach(function (g) {
+          (g || []).forEach(function (song) {
+            var tr = mapWyTrack(song);
+            if (!tr.title || seen[tr.id]) return;
+            seen[tr.id] = 1;
+            out.push(tr);
+          });
+        });
+        meta.tracks = out.length ? out : preview;
+        return meta;
+      });
+    });
+  }
+
+  /** 网易编辑推荐歌单（更新比热门分类勤，首页「为你精选」用它） */
+  function featuredPlaylists(limit) {
+    return fetchText('https://music.163.com/api/personalized/playlist?limit=' + (limit || 30), {
+      headers: { Referer: 'https://music.163.com/' }
+    }).then(function (t) {
+      var o = looseJson(t);
+      var list = (o && o.result) || [];
+      return list.map(function (x) {
+        return {
+          id: String(x.id), name: clean(x.name),
+          cover: httpsUrl(x.picUrl || x.coverImgUrl || x.coverUrl || ''),
+          count: x.trackCount || 0, plays: x.playCount || 0, cat: '精选'
+        };
+      }).filter(function (x) { return x.id && x.name; });
     });
   }
 
@@ -1106,6 +1160,7 @@
   window.MT = window.MT || {};
   window.MT.Sources = {
     topLists: topLists, playlistDetail: playlistDetail, genrePlaylists: genrePlaylists,
+    featuredPlaylists: featuredPlaylists,
     BUILTIN: BUILTIN, allSources: allSources, findSource: findSource,
     search: search, resolve: resolve, lyric: lyric,
     setCookie: function (v) { userCookie = String(v || '').trim(); },

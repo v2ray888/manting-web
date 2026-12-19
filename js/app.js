@@ -119,6 +119,7 @@
     cacheTried: false,
     cacheHit: false,
     listTracks: [],
+    curPlId: null,
     listName: '',
     homeLoaded: false
   };
@@ -262,21 +263,32 @@
   // =====================================================================
   // 首页：排行榜歌单 / 风格歌单
   // =====================================================================
-  var HOME_KEY = 'manting.home.v1';
-  var HOME_TTL = 30 * 60 * 1000;
-  var GENRES = ['华语', '欧美', '民谣', '电子', '摇滚', '古风', '轻音乐', '说唱', '爵士', 'ACG'];
+  var HOME_KEY = 'manting.home.v2';
+  var HOME_FRESH = 6 * 3600 * 1000;   // 6 小时内直接吃缓存，不再打扰接口
+  // 分类从 10 个扩到 20 个：语言、风格、场景各占一段
+  var GENRES = [
+    '华语', '欧美', '粤语', '日语', '韩语',
+    '流行', '摇滚', '民谣', '电子', '说唱',
+    'R&B/Soul', '古风', '轻音乐', '爵士', '古典',
+    '夜晚', '学习', '驾车', '运动', '治愈'
+  ];
 
   function readHomeCache() {
     try {
       var o = JSON.parse(localStorage.getItem(HOME_KEY) || 'null');
-      if (o && o.at && Date.now() - o.at < HOME_TTL && o.ranks && o.genres) return o;
+      if (o && ((o.ranks && o.ranks.length) || (o.genres && o.genres.length) || (o.featured && o.featured.length))) return o;
     } catch (e) { /* 忽略 */ }
     return null;
   }
 
-  function writeHomeCache(ranks, genres) {
+  function writeHomeCache(data) {
     try {
-      localStorage.setItem(HOME_KEY, JSON.stringify({ at: Date.now(), ranks: ranks, genres: genres }));
+      localStorage.setItem(HOME_KEY, JSON.stringify({
+        at: Date.now(),
+        ranks: data.ranks || [],
+        genres: data.genres || [],
+        featured: data.featured || []
+      }));
     } catch (e) { /* 配额满忽略 */ }
   }
 
@@ -291,8 +303,15 @@
   }
 
   function renderHomeRails(data) {
+    var feat = data.featured || [];
     var rank = data.ranks || [];
     var genres = data.genres || [];
+    var fEl = $('#featuredRail');
+    if (fEl) {
+      fEl.innerHTML = feat.length
+        ? feat.map(function (x) { return railCard(x, 'genre'); }).join('')
+        : '<div class="rail-loading">精选还没加载出来，点刷新重试</div>';
+    }
     $('#rankRail').innerHTML = rank.length
       ? rank.map(function (x) { return railCard(x, 'rank'); }).join('')
       : '<div class="rail-loading">榜单没加载出来，点刷新重试</div>';
@@ -303,56 +322,84 @@
 
   function loadHome(force) {
     if (S.homeLoaded && !force) return;
-    var cached = !force && readHomeCache();
-    if (cached) {
-      S.homeLoaded = true;
-      renderHomeRails(cached);
-      return;
-    }
     S.homeLoaded = true;
-    $('#rankRail').innerHTML = '<div class="rail-loading">加载中…</div>';
-    $('#genreRail').innerHTML = '<div class="rail-loading">加载中…</div>';
 
-    // 谁先回来先画谁：以前要等 11 个请求全成功才渲染，弱网下只要一个挂住就整页空白
-    var ranks = [], genres = [], painted = false, pending = 0;
-    var frame = 0;
+    var cache = readHomeCache();
+    var ranks = (cache && cache.ranks) || [];
+    var genres = (cache && cache.genres) || [];
+    var featured = (cache && cache.featured) || [];
+
+    var frame = 0, painted = false;
     function paint() {
       if (frame) return;
       frame = requestAnimationFrame(function () {
         frame = 0;
-        if (!ranks.length && !genres.length) return;
+        if (!ranks.length && !genres.length && !featured.length) return;
         painted = true;
-        renderHomeRails({ ranks: ranks, genres: genres });
+        renderHomeRails({ ranks: ranks, genres: genres, featured: featured });
       });
     }
-    function finish() {
-      pending--;
-      if (pending > 0) return;
-      if (!ranks.length && !genres.length && !painted) {
-        renderHomeRails({ ranks: [], genres: [] });
-        return;
-      }
-      writeHomeCache(ranks, genres);
+
+    if (cache) {
+      paint();
+      // 缓存还新鲜就不再请求，弱网下也不折腾
+      if (!force && Date.now() - (cache.at || 0) < HOME_FRESH) return;
+    } else {
+      var r0 = $('#rankRail'), g0 = $('#genreRail'), f0 = $('#featuredRail');
+      if (f0) f0.innerHTML = '<div class="rail-loading">加载中…</div>';
+      if (r0) r0.innerHTML = '<div class="rail-loading">加载中…</div>';
+      if (g0) g0.innerHTML = '<div class="rail-loading">加载中…</div>';
     }
 
-    pending = 1 + GENRES.length;
+    var pending = 0, gotAny = false, wrote = false;
+    function finishOne(ok) {
+      pending--;
+      if (ok) gotAny = true;
+      if (pending > 0) return;
+      if (gotAny) {
+        writeHomeCache({ ranks: ranks, genres: genres, featured: featured });
+        wrote = true;
+      } else if (!painted) {
+        renderHomeRails({ ranks: [], genres: [], featured: [] });
+      }
+    }
+
+    // 编辑精选：一次拿 24 个，首页展示 12 个
+    pending++;
+    Sources.featuredPlaylists(24).then(function (l) {
+      if (l && l.length) { featured = l.slice(0, 12); paint(); }
+      finishOne(!!(l && l.length));
+    }).catch(function () { finishOne(false); });
+
+    // 排行榜
+    pending++;
     Sources.topLists().then(function (l) {
-      ranks = (l || []).slice(0, 12);
-      paint();
-    }).catch(function () {}).then(finish);
+      if (l && l.length) { ranks = l.slice(0, 12); paint(); }
+      finishOne(!!(l && l.length));
+    }).catch(function () { finishOne(false); });
 
-    GENRES.forEach(function (cat) {
-      Sources.genrePlaylists(cat, 2).then(function (list) {
-        (list || []).forEach(function (x) {
-          if (genres.length < 20) genres.push(x);
-        });
-        paint();
-      }).catch(function () {}).then(finish);
-    });
+    // 20 个分类分批发，避免一下打出 20 个请求
+    var queue = GENRES.slice();
+    function pump() {
+      if (!queue.length) return;
+      var batch = queue.splice(0, 5);
+      batch.forEach(function (cat) {
+        pending++;
+        Sources.genrePlaylists(cat, 2).then(function (list) {
+          (list || []).forEach(function (x) {
+            if (genres.length < 48 && !genres.some(function (g) { return g.id === x.id; })) genres.push(x);
+          });
+          if (list && list.length) paint();
+          finishOne(!!(list && list.length));
+        }).catch(function () { finishOne(false); });
+      });
+      if (queue.length) setTimeout(pump, 280);
+    }
+    pump();
 
-    // 兜底：8 秒还是一片空白，给个能点的提示，同时后台继续等
+    // 兜底：8 秒还没画出任何东西，提示一下并重试榜单
     setTimeout(function () {
-      if (painted) return;
+      if (painted || wrote) return;
       var r = $('#rankRail');
       if (r && /加载中/.test(r.textContent)) {
         r.innerHTML = '<div class="rail-loading">网络有点慢，正在重试…</div>';
@@ -360,32 +407,100 @@
           ranks = (l || []).slice(0, 12);
           paint();
         }).catch(function () {
-          if (!painted) renderHomeRails({ ranks: [], genres: [] });
+          if (!painted) renderHomeRails({ ranks: [], genres: [], featured: [] });
         });
       }
     }, 8000);
   }
 
   // 打开歌单（榜单也是官方歌单）
+  // ---------- 歌单曲目缓存：点开过的歌单存本地，下次秒开、断网也能看 ----------
+  var PL_KEY = 'manting.pl.v2.';   // v2：存的是完整曲目，旧的 10 首预览缓存直接作废
+  var PL_TTL = 12 * 3600 * 1000;
+  var PL_MAX = 40;
+
+  // 清掉 v1 留下的「只有 10 首预览」的歌单缓存
+  (function dropOldPlCache() {
+    try {
+      var dead = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('manting.pl.') === 0 && k.indexOf('manting.pl.v2.') !== 0) dead.push(k);
+      }
+      dead.forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) { /* 忽略 */ }
+  })();
+
+  function readPl(id) {
+    try {
+      var o = JSON.parse(localStorage.getItem(PL_KEY + id) || 'null');
+      if (o && o.tracks && o.tracks.length) return o;
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  function prunePl() {
+    var keys = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (!k || k.indexOf(PL_KEY) !== 0) continue;
+      var at = 0;
+      try { at = (JSON.parse(localStorage.getItem(k)) || {}).at || 0; } catch (e) { /* 忽略 */ }
+      keys.push({ k: k, at: at });
+    }
+    if (keys.length <= PL_MAX) return;
+    keys.sort(function (a, b) { return a.at - b.at; });
+    keys.slice(0, keys.length - PL_MAX).forEach(function (x) {
+      try { localStorage.removeItem(x.k); } catch (e) { /* 忽略 */ }
+    });
+  }
+
+  function writePl(id, pl) {
+    var rec = { at: Date.now(), name: pl.name || '', cover: pl.cover || '', tracks: pl.tracks || [] };
+    var raw = JSON.stringify(rec);
+    try {
+      localStorage.setItem(PL_KEY + id, raw);
+    } catch (e) {
+      // 配额满了先清掉最旧的几个歌单再试
+      prunePl();
+      try { localStorage.setItem(PL_KEY + id, raw); } catch (e2) { return; }
+    }
+    prunePl();
+  }
+
   function openPlaylist(id, name) {
     S.listName = name || '歌单';
+    S.curPlId = String(id);
     $('#listTitle').textContent = S.listName;
-    $('#listSub').textContent = '加载曲目…';
-    $('#listTracks').innerHTML = '';
     showView('playlist');
 
-    Sources.playlistDetail(id).then(function (pl) {
+    function paint(pl, fromCache) {
+      if (S.curPlId !== String(id)) return;
       S.listTracks = pl.tracks || [];
       $('#listTitle').textContent = pl.name || S.listName;
-      $('#listSub').textContent = S.listTracks.length + ' 首 · 网易云歌单';
+      $('#listSub').textContent = S.listTracks.length + ' 首 · ' + (fromCache ? '已缓存' : '网易云歌单');
       $('#listTracks').innerHTML = S.listTracks.map(function (t, i) {
         return trackRow(t, i, 'list');
       }).join('');
-      if (!S.listTracks.length) {
-        $('#listSub').textContent = '这个歌单暂时取不到曲目';
-      }
+      if (!S.listTracks.length) $('#listSub').textContent = '这个歌单暂时取不到曲目';
+    }
+
+    var cached = readPl(id);
+    if (cached) {
+      paint(cached, true);
+      if (Date.now() - (cached.at || 0) < PL_TTL) return;   // 12 小时内直接用缓存
+    } else {
+      $('#listSub').textContent = '加载曲目…';
+      $('#listTracks').innerHTML = '';
+    }
+
+    Sources.playlistDetail(id).then(function (pl) {
+      paint(pl, false);
+      writePl(id, pl);
     }).catch(function (e) {
-      $('#listSub').textContent = '加载失败：' + (e.message || e);
+      if (!cached && S.curPlId === String(id)) {
+        $('#listSub').textContent = '加载失败：' + (e.message || e);
+      }
     });
   }
 
@@ -1371,6 +1486,11 @@
     if (b) openPlaylist(b.getAttribute('data-rank'), b.getAttribute('data-name'));
   });
   $('#genreRail').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-pl]');
+    if (b) openPlaylist(b.getAttribute('data-pl'), b.getAttribute('data-name'));
+  });
+  var featRail = $('#featuredRail');
+  if (featRail) featRail.addEventListener('click', function (e) {
     var b = e.target.closest('[data-pl]');
     if (b) openPlaylist(b.getAttribute('data-pl'), b.getAttribute('data-name'));
   });
