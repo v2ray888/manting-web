@@ -40,9 +40,26 @@
       redirect: 'follow'
     };
     if (opts.body) init.body = opts.body;
+    // 没有超时的请求在弱网下会一直挂着，首页就会永远停在「加载中」
+    var ms = opts.timeout || 12000;
+    var ctl = null, tid = null;
+    if (typeof AbortController !== 'undefined') {
+      ctl = new AbortController();
+      init.signal = ctl.signal;
+      tid = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, ms);
+    }
     return fetch(px(url), init).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.text();
+    }).then(function (t) {
+      if (tid) clearTimeout(tid);
+      return t;
+    }, function (err) {
+      if (tid) clearTimeout(tid);
+      if (err && (err.name === 'AbortError' || /aborted/i.test(String(err)))) {
+        throw new Error('请求超时');
+      }
+      throw err;
     });
   }
 

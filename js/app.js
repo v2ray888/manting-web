@@ -313,22 +313,57 @@
     $('#rankRail').innerHTML = '<div class="rail-loading">加载中…</div>';
     $('#genreRail').innerHTML = '<div class="rail-loading">加载中…</div>';
 
-    var rankTask = Sources.topLists().catch(function () { return []; });
-    var genreTasks = GENRES.map(function (cat) {
-      return Sources.genrePlaylists(cat, 2).catch(function () { return []; });
+    // 谁先回来先画谁：以前要等 11 个请求全成功才渲染，弱网下只要一个挂住就整页空白
+    var ranks = [], genres = [], painted = false, pending = 0;
+    var frame = 0;
+    function paint() {
+      if (frame) return;
+      frame = requestAnimationFrame(function () {
+        frame = 0;
+        if (!ranks.length && !genres.length) return;
+        painted = true;
+        renderHomeRails({ ranks: ranks, genres: genres });
+      });
+    }
+    function finish() {
+      pending--;
+      if (pending > 0) return;
+      if (!ranks.length && !genres.length && !painted) {
+        renderHomeRails({ ranks: [], genres: [] });
+        return;
+      }
+      writeHomeCache(ranks, genres);
+    }
+
+    pending = 1 + GENRES.length;
+    Sources.topLists().then(function (l) {
+      ranks = (l || []).slice(0, 12);
+      paint();
+    }).catch(function () {}).then(finish);
+
+    GENRES.forEach(function (cat) {
+      Sources.genrePlaylists(cat, 2).then(function (list) {
+        (list || []).forEach(function (x) {
+          if (genres.length < 20) genres.push(x);
+        });
+        paint();
+      }).catch(function () {}).then(finish);
     });
 
-    Promise.all([rankTask, Promise.all(genreTasks)]).then(function (res) {
-      var ranks = (res[0] || []).slice(0, 12);
-      var genres = [];
-      (res[1] || []).forEach(function (list) {
-        (list || []).forEach(function (x) { genres.push(x); });
-      });
-      renderHomeRails({ ranks: ranks, genres: genres });
-      if (ranks.length || genres.length) writeHomeCache(ranks, genres);
-    }).catch(function () {
-      renderHomeRails({ ranks: [], genres: [] });
-    });
+    // 兜底：8 秒还是一片空白，给个能点的提示，同时后台继续等
+    setTimeout(function () {
+      if (painted) return;
+      var r = $('#rankRail');
+      if (r && /加载中/.test(r.textContent)) {
+        r.innerHTML = '<div class="rail-loading">网络有点慢，正在重试…</div>';
+        Sources.topLists().then(function (l) {
+          ranks = (l || []).slice(0, 12);
+          paint();
+        }).catch(function () {
+          if (!painted) renderHomeRails({ ranks: [], genres: [] });
+        });
+      }
+    }, 8000);
   }
 
   // 打开歌单（榜单也是官方歌单）
