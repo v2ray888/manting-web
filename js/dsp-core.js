@@ -442,6 +442,8 @@ export class DspEngine {
     this.outputProfile = PROFILE_DEFAULT;
 
     this.sideHp = new Biquad();
+    this.toneLp1 = new Biquad(); this.toneLp2 = new Biquad();
+    this.toneOn = false;
     this.widthFactor = 1; this.surroundAmount = 0;
     this.delayCap = 4096; this.delay1 = 512; this.delay2 = 768;
     this.delayL = new Float64Array(4096); this.delayR = new Float64Array(4096);
@@ -529,6 +531,7 @@ export class DspEngine {
     this.envLow = 0; this.envMid = 0; this.envHigh = 0;
     this.mbLowA.reset(); this.mbLowB.reset(); this.mbHighA.reset(); this.mbHighB.reset();
     this.mbMidLpA.reset(); this.mbMidLpB.reset(); this.mbMidHpA.reset(); this.mbMidHpB.reset();
+    this.toneLp1.reset(); this.toneLp2.reset();
   }
 
   applyParams(raw) {
@@ -546,7 +549,8 @@ export class DspEngine {
       compressor: clamp(num(raw.compressor, 0), 0, 1),
       loudness: clamp(num(raw.loudness, 0), 0, 1),
       warmth: clamp(num(raw.warmth, 0), 0, 1),
-      gainDb: clamp(num(raw.gainDb, 0), -12, 12)
+      gainDb: clamp(num(raw.gainDb, 0), -12, 12),
+      toneCut: clamp(num(raw.toneCut, 0), 0, 1)
     };
     while (p.eqGains.length < 10) p.eqGains.push(0);
     this.pendingParams = p;
@@ -572,6 +576,16 @@ export class DspEngine {
     const presenceTrim = prof === PROFILE_SPEAKER ? 1.22 : prof === PROFILE_BLUETOOTH ? 0.92 : 1;
     const airTrim = prof === PROFILE_SPEAKER ? 1.2 : prof === PROFILE_BLUETOOTH ? 0.8 : 1;
     const surroundTrim = prof === PROFILE_SPEAKER ? 0.8 : prof === PROFILE_BLUETOOTH ? 0.85 : 1;
+
+    // 漆面低通：模拟「隔着一层介质」的高频衰减（雨夜车窗 / 老喇叭 / 磁带）
+    this.toneOn = p.toneCut > 0.01;
+    if (this.toneOn) {
+      const fc = 20000 * Math.pow(0.16, p.toneCut);
+      this.toneLp1.setLowPass(fs, fc, 0.5412);
+      this.toneLp2.setLowPass(fs, fc, 1.3066);
+    } else {
+      this.toneLp1.setIdentity(); this.toneLp2.setIdentity();
+    }
 
     this.bassAmount = p.bassBoost;
     this.bassShelf.setLowShelf(fs, 85, 0.7, p.bassBoost * 6 * bassTrim);
@@ -806,6 +820,12 @@ export class DspEngine {
       } else if (this.outGain !== 1) {
         l = F(l * this.outGain);
         r = F(r * this.outGain);
+      }
+
+      // 8.5) 漆面低通（隔层感）
+      if (this.toneOn) {
+        l = this.toneLp2.process(0, this.toneLp1.process(0, l));
+        r = this.toneLp2.process(1, this.toneLp1.process(1, r));
       }
 
       // 9) 软限幅

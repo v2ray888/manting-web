@@ -290,7 +290,7 @@
     var self = this, ctx = this.ctx;
     if (!ctx || !ctx.audioWorklet || typeof window.AudioWorkletNode === 'undefined') return;
     if (this._awP) return this._awP;
-    this._awP = ctx.audioWorklet.addModule('js/dsp-processor.js?v=20261220182259').then(function () {
+    this._awP = ctx.audioWorklet.addModule('js/dsp-processor.js?v=20261221023826').then(function () {
       var node = new AudioWorkletNode(ctx, 'mt-dsp', {
         numberOfInputs: 1,
         numberOfOutputs: 1,
@@ -319,7 +319,7 @@
   };
 
   AudioEngine.prototype._core = function () {
-    if (!this._coreP) this._coreP = import('./dsp-core.js?v=20261220182259');
+    if (!this._coreP) this._coreP = import('./dsp-core.js?v=20261221023826');
     return this._coreP;
   };
 
@@ -392,7 +392,8 @@
           compressor: p.compressor || 0,
           loudness: p.loudness || 0,
           warmth: p.warmth || 0,
-          gainDb: p.gainDb || 0
+          gainDb: p.gainDb || 0,
+          toneCut: p.toneCut || 0
         },
         volume: this.audio ? this.audio.volume : 1,
         ir: ir || null
