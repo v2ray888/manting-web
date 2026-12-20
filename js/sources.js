@@ -1093,6 +1093,17 @@
   }
 
   function playlistDetail(id) {
+    // 内置静态歌单（data/*.json），不走接口
+    if (String(id).indexOf('static:') === 0) {
+      var key = String(id).slice(7);
+      return fetch('data/' + key + '.json').then(function (r) { return r.json(); }).then(function (o) {
+        var tracks = (o.tracks || []).map(function (t) {
+          t.sourceId = 'wyx'; t.sourceName = '网易云';
+          return t;
+        });
+        return { id: String(id), name: o.name, cover: '', desc: o.desc || '', total: tracks.length, tracks: tracks };
+      });
+    }
     return fetchText('https://music.163.com/api/v6/playlist/detail?id=' + enc(id) + '&n=1000&s=0', {
       headers: { Referer: 'https://music.163.com/' }
     }).then(function (t) {

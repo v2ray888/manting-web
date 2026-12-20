@@ -263,6 +263,9 @@
   // =====================================================================
   // 首页：排行榜歌单 / 风格歌单
   // =====================================================================
+  // 内置静态歌单（data/edm100.json），不依赖接口
+  S.staticPl = { id: 'static:edm100', name: '当下电音 100', cover: '', count: 100 };
+
   var HOME_KEY = 'manting.home.v2';
   var HOME_FRESH = 6 * 3600 * 1000;   // 6 小时内直接吃缓存，不再打扰接口
   // 分类从 10 个扩到 20 个：语言、风格、场景各占一段
@@ -306,6 +309,10 @@
     var feat = data.featured || [];
     var rank = data.ranks || [];
     var genres = data.genres || [];
+    // 内置歌单：当前热门电音 100 首，永远排在精选第一位
+    if (S.staticPl && !feat.some(function (x) { return String(x.id) === S.staticPl.id; })) {
+      feat = [S.staticPl].concat(feat);
+    }
     var fEl = $('#featuredRail');
     if (fEl) {
       fEl.innerHTML = feat.length
