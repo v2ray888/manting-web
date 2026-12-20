@@ -263,8 +263,15 @@
   // =====================================================================
   // 首页：排行榜歌单 / 风格歌单
   // =====================================================================
-  // 内置静态歌单（data/edm100.json），不依赖接口
-  S.staticPl = { id: 'static:edm100', name: '当下电音 100', cover: '', count: 100 };
+  // 内置静态歌单（data/*.json），不依赖接口，永远排在精选最前面
+  S.staticPls = [
+    { id: 'static:pop',   name: '流行热歌 100', cover: '', count: 100, tint: ['#FF6A5C', '#FFB36B'] },
+    { id: 'static:dj',    name: '车载 DJ 100',  cover: '', count: 100, tint: ['#7B5CFF', '#2BD6FF'] },
+    { id: 'static:folk',  name: '民谣 100',     cover: '', count: 100, tint: ['#8FBF6A', '#D9C07A'] },
+    { id: 'static:canto', name: '粤语经典 100', cover: '', count: 100, tint: ['#3F5F8F', '#8FB4D9'] },
+    { id: 'static:hifi',  name: '经典试音 100', cover: '', count: 100, tint: ['#B08A28', '#E4D2A0'] },
+    { id: 'static:edm',   name: '当下电音 100', cover: '', count: 100, tint: ['#1F8F79', '#6EE7C8'] }
+  ];
 
   var HOME_KEY = 'manting.home.v2';
   var HOME_FRESH = 6 * 3600 * 1000;   // 6 小时内直接吃缓存，不再打扰接口
@@ -296,7 +303,8 @@
   }
 
   function railCard(item, kind) {
-    var cover = item.cover ? 'style="background-image:url(\'' + item.cover + '\')"' : '';
+    var cover = item.cover ? 'style="background-image:url(\'' + item.cover + '\')"'
+      : (item.tint ? 'style="background-image:linear-gradient(135deg,' + item.tint[0] + ',' + item.tint[1] + ')"' : '');
     var sub = kind === 'rank' ? (item.update || '')
       : (item.count ? item.count + ' 首' : '');
     return '<button class="rail-card" data-' + (kind === 'rank' ? 'rank' : 'pl') + '="' + esc(item.id) + '" data-name="' + esc(item.name) + '">' +
@@ -309,9 +317,12 @@
     var feat = data.featured || [];
     var rank = data.ranks || [];
     var genres = data.genres || [];
-    // 内置歌单：当前热门电音 100 首，永远排在精选第一位
-    if (S.staticPl && !feat.some(function (x) { return String(x.id) === S.staticPl.id; })) {
-      feat = [S.staticPl].concat(feat);
+    // 内置歌单排最前
+    if (S.staticPls && S.staticPls.length) {
+      var have = {};
+      feat.forEach(function (x) { have[String(x.id)] = 1; });
+      var front = S.staticPls.filter(function (x) { return !have[String(x.id)]; });
+      if (front.length) feat = front.concat(feat);
     }
     var fEl = $('#featuredRail');
     if (fEl) {
@@ -1420,6 +1431,112 @@
   function closeModal() { $('#modal').hidden = true; }
   $('#modal').addEventListener('click', function (e) { if (e.target.id === 'modal') closeModal(); });
 
+  // =====================================================================
+  // 下载：单曲 / 整单
+  // =====================================================================
+  var DL = { busy: false, ok: 0, fail: 0 };
+
+  function dlExt(url) {
+    var m = /\.(flac|m4a|mp3|wav|ogg|aac)$/i.exec(String(url || '').split('?')[0]);
+    return m ? m[1].toLowerCase() : 'mp3';
+  }
+
+  function dlFileName(t, ext) {
+    var base = (t.artist ? t.artist + ' - ' : '') + (t.title || 'audio');
+    return base.replace(/[\\/:*?"<>|\r\n\t]/g, '_').slice(0, 110) + '.' + ext;
+  }
+
+  function fmtMB(n) { return (n / 1048576).toFixed(1) + ' MB'; }
+
+  function saveBlob(blob, name) {
+    var u = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = u; a.download = name; a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(u); if (a.parentNode) a.remove(); }, 5000);
+  }
+
+  function withTimeout(p, ms, msg) {
+    return new Promise(function (res, rej) {
+      var t = setTimeout(function () { rej(new Error(msg || '超时')); }, ms);
+      p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
+    });
+  }
+
+  function dlFetch(url, onProgress) {
+    return fetch(url, { cache: 'no-store', mode: 'cors' }).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var total = Number(resp.headers.get('content-length') || 0);
+      if (!resp.body || !resp.body.getReader) {
+        return resp.blob().then(function (b) {
+          if (onProgress) onProgress(b.size, b.size);
+          return b;
+        });
+      }
+      var reader = resp.body.getReader();
+      var chunks = [];
+      var got = 0;
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) return new Blob(chunks, { type: resp.headers.get('content-type') || 'audio/mpeg' });
+          chunks.push(r.value);
+          got += r.value.length;
+          if (onProgress) onProgress(got, total);
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
+  /** 下载一首：解析音源 → 流式读取（带进度）→ 触发保存 */
+  function dlOne(track, i, total) {
+    var tag = (i && total) ? '（' + i + '/' + total + '）' : '';
+    return withTimeout(Sources.resolve(track.sourceId, track), 15000, '取源超时').then(function (r) {
+      var url = (r && (r.url || r.real)) || track.url || '';
+      if (!url) throw new Error('没有可用音源');
+      if (/^blob:/i.test(url)) throw new Error('本地文件已在本机');
+      var ext = dlExt(url);
+      function run(u) {
+        return dlFetch(u, function (got, tot) {
+          var p = tot ? Math.round(got / tot * 100) + '%' : '';
+          toast('下载中' + tag + ' ' + (p ? p + ' · ' : '') + fmtMB(got), 1500);
+        });
+      }
+      // 直连被 CORS 挡了就退回同源代理再试一次
+      return withTimeout((function () { return run(url); })(), 90000, '下载超时').catch(function (e1) {
+        var p = Sources.proxify ? Sources.proxify(url) : '';
+        if (!p || p === url) throw e1;
+        return run(p).catch(function () { throw e1; });
+      }).then(function (blob) {
+        if (blob.size < 300 * 1024) throw new Error('文件过小，可能是试听片段');
+        saveBlob(blob, dlFileName(track, ext));
+      });
+    });
+  }
+
+  function dlMany(list, count) {
+    if (DL.busy) { toast('正在下载中，等这批完成'); return; }
+    DL.busy = true; DL.ok = 0; DL.fail = 0; DL.err = '';
+    var n = 0;
+    (function step() {
+      if (n >= count) {
+        DL.busy = false;
+        toast('下载结束：成功 ' + DL.ok + ' 首' + (DL.fail ? '，失败 ' + DL.fail + ' 首（' + (DL.err || '原因不明') + '）' : ''), 5200);
+        return;
+      }
+      var t = list[n];
+      n++;
+      dlOne(t, n, count).then(function () { DL.ok++; }, function (e) {
+        DL.fail++;
+        DL.err = DL.err || ((e && e.message) || String(e));
+      }).then(function () {
+        setTimeout(step, 700);
+      });
+    })();
+  }
+
   function trackMenu(track, ctxList) {
     var fav = isFav(track);
     var plHtml = state.playlists.map(function (p) {
@@ -1431,6 +1548,7 @@
       '<button data-act="play">立即播放</button>' +
       '<button data-act="fav">' + (fav ? '取消收藏' : '收藏') + '</button>' +
       '<button data-act="next">下一首播放</button>' +
+      '<button data-act="dl">下载这首歌</button>' +
       (track.kind === 'local' || track.kind === 'online' ? '<button data-act="del">从列表移除</button>' : '') +
       '<button data-act="lyric">粘贴歌词</button>' +
       '</div>' +
@@ -1465,6 +1583,13 @@
             removeTrack(track); closeModal();
           }
           if (act === 'lyric') { closeModal(); askLyric(track); }
+          if (act === 'dl') {
+            closeModal();
+            toast('正在解析音源…', 1500);
+            dlOne(track).then(function () {
+              toast('已保存：' + track.title, 2600);
+            }, function (e) { toast('下载失败：' + ((e && e.message) || e), 3200); });
+          }
         });
       }
     );
@@ -1891,6 +2016,39 @@
     toast('正在刷新首页歌单');
   });
   $('#listBack').addEventListener('click', function () { switchTab('library'); });
+  $('#playerDl').addEventListener('click', function () {
+    var t = S.queue[S.index];
+    if (!t) { toast('还没有在播的歌'); return; }
+    if (DL.busy) { toast('正在批量下载中，等这批完成'); return; }
+    toast('正在解析音源…', 1500);
+    dlOne(t).then(function () { toast('已保存：' + t.title, 2600); },
+      function (e) { toast('下载失败：' + ((e && e.message) || e), 3200); });
+  });
+
+  $('#listDl').addEventListener('click', function () {
+    var n = S.listTracks.length;
+    if (!n) { toast('这个歌单还没有曲目'); return; }
+    openModal(
+      '<h3>下载整个歌单</h3><p>共 ' + n + ' 首，逐首保存到手机的「下载」目录。<br>' +
+      '第一次下载多个文件时，浏览器会问“是否允许下载多个文件”，要选允许。<br>' +
+      '默认下无损，一首 30~60 MB，20 首要跑十分钟；把设置里的音质切成「320K 省流」再来下，体积只有三分之一、速度快三倍。</p>' +
+      '<div class="modal-actions">' +
+      '<button class="ghost-btn" data-x="c20">前 20 首</button>' +
+      '<button class="ghost-btn" data-x="all">全部 ' + n + ' 首</button>' +
+      '<button class="ghost-btn" data-x="cancel">取消</button></div>',
+      function (card) {
+        card.addEventListener('click', function (e) {
+          var x = e.target.getAttribute('data-x');
+          if (!x) return;
+          closeModal();
+          if (x === 'cancel') return;
+          var cnt = x === 'c20' ? Math.min(20, n) : n;
+          dlMany(S.listTracks.slice(0, cnt), cnt);
+        });
+      }
+    );
+  });
+
   $('#listPlayAll').addEventListener('click', function () {
     if (!S.listTracks.length) { toast('这个歌单还没有曲目'); return; }
     playTrack(S.listTracks[0], S.listTracks, 0);

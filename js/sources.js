@@ -1183,6 +1183,7 @@
     setCookie: function (v) { userCookie = String(v || '').trim(); },
     getCookie: function () { return userCookie; },
     gdState: function () { return { blockedUntil: gdBlockedUntil, hits: gdHits }; },
-    label: LX_PLATFORM_LABEL
+    label: LX_PLATFORM_LABEL,
+    proxify: function (u) { try { return px(u); } catch (e) { return u; } }
   };
 })();
