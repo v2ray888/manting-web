@@ -1512,6 +1512,11 @@
       }).then(function (blob) {
         if (blob.size < 300 * 1024) throw new Error('文件过小，可能是试听片段');
         saveBlob(blob, dlFileName(track, ext));
+        // 下完顺手存进离线缓存：以后播放直接读本地，不再走网络
+        if (window.MT && MT.Cache && MT.Cache.putBlob) {
+          var q = (r && r.quality) || 'q';
+          MT.Cache.putBlob(track, blob, q, (r && r.kbps) || 0).catch(function () {});
+        }
       });
     });
   }

@@ -278,13 +278,38 @@
     }).catch(function () { return 0; });
   }
 
+
+  /** 已经有字节了（下载产物），直接塞进离线缓存，省一次网络请求 */
+  function putBlob(track, blob, quality, kbps) {
+    if (!blob || blob.size < 1024) return Promise.resolve(false);
+    var k = keyOf(track, quality || 'q');
+    return open().then(function (c) {
+      return c.match(k).then(function (exist) {
+        if (exist) return true;
+        return evict(c, blob.size).then(function () {
+          return c.put(k, new Response(blob, {
+            headers: { 'content-type': blob.type || 'audio/mpeg' }
+          }));
+        }).then(function () {
+          var m = loadIdx();
+          m[k] = {
+            size: blob.size, at: Date.now(), quality: quality || '',
+            title: track.title || '', artist: track.artist || '', kbps: kbps || 0
+          };
+          saveIdx();
+          return true;
+        });
+      });
+    }).catch(function () { return false; });
+  }
+
   function setLimit(bytes) {
     localStorage.setItem(LIMIT_KEY, String(Math.max(0, Math.round(Number(bytes) || 0))));
   }
 
   window.MT = window.MT || {};
   window.MT.Cache = {
-    get: get, getAny: getAny, save: save,
+    get: get, getAny: getAny, save: save, putBlob: putBlob,
     stats: stats, clear: clear, setLimit: setLimit, limit: limit,
     DEFAULT_LIMIT: DEFAULT_LIMIT
   };
