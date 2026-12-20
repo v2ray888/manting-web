@@ -1036,6 +1036,7 @@
   function precacheAhead() {
     if (pcRunning) return;
     if (state.settings.precache === false) return;
+    if (Date.now() < pcHoldUntil) return;      // 刚卡过，先别抢带宽
     if (!window.MT || !MT.Cache) return;
     if (!precacheNetOk()) return;
     if (!S.queue || S.queue.length < 2) return;
@@ -1068,6 +1069,8 @@
       if (i >= list.length) return stop();
       if (pcToken !== playToken) return stop();              // 已经切到别的队列
       if (state.settings.precache === false) return stop();
+      if (Date.now() < pcHoldUntil) return stop();
+      if (bufferAhead() < 12) { setTimeout(step, 4000); return; }   // 当前这首还没缓够，让路
       var t = list[i++];
       if (!window.MT || !MT.Cache) return stop();
       MT.Cache.getAny(t).then(function (hit) {
@@ -1078,7 +1081,7 @@
           return MT.Cache.save(t, url, r.quality || '', r.kbps || 0);
         });
       }).catch(function () { /* 失败就算了，别影响播放 */ })
-        .then(function () { setTimeout(step, 1500); });        // 串行慢跑，不和正在播的抢带宽
+        .then(function () { setTimeout(step, 2500); });        // 串行慢跑，不和正在播的抢带宽
     }
     step();
   }
@@ -1171,6 +1174,39 @@
     if (on) toast('正在匹配音源…', 1500);
   }
 
+  // ---------- 缓冲余量 & 断续监测 ----------
+  // 播放每 1 秒卡一下，通常是后台任务（预缓存/自动缓存）把带宽抢走了。
+  // 这里盯着缓冲余量：不够就停手，等它缓过来再继续。
+  function bufferAhead() {
+    var el = currentAudio();
+    if (!el) return 0;
+    try {
+      var b = el.buffered, t = el.currentTime, best = 0;
+      for (var k = 0; k < b.length; k++) {
+        if (b.start(k) <= t + 0.5 && b.end(k) > t) best = Math.max(best, b.end(k) - t);
+      }
+      // 有些环境读不到 buffered（一直是 0），这时按 readyState 兜底，别把后台任务卡死
+      if (best === 0 && el.readyState >= 3) return 999;
+      return best;
+    } catch (e) {
+      return (el && el.readyState >= 3) ? 999 : 0;
+    }
+  }
+
+  var stallAt = [];
+  var pcHoldUntil = 0;
+  function onStall() {
+    var now = Date.now();
+    stallAt = stallAt.filter(function (t) { return now - t < 30000; });
+    stallAt.push(now);
+    if (stallAt.length >= 2) pcHoldUntil = now + 10 * 60 * 1000;   // 10 分钟别预缓存
+    if (stallAt.length >= 3 && S.directMode && S.realUrl) {
+      markDirectBad(S.realUrl);                                    // 通道不稳，下次走代理
+      stallAt = [];
+      toast('网络不太稳，已切到代理通道，下一首生效', 2600);
+    }
+  }
+
   // ---------- audio 事件 ----------
   function bindAudio(el) {
     el.addEventListener('timeupdate', function () {
@@ -1181,6 +1217,10 @@
       $('#seekBar').value = S.dur ? Math.round((S.pos / S.dur) * 1000) : 0;
       syncLyric(false);
       if (S.pos > 30 && S.cacheSrc && !S.cacheTried && S.cacheTrack && window.MT && MT.Cache) {
+        // 缓冲不够 / 在用移动数据时先别下，免得把正在播的带宽吃掉
+        var conn = navigator.connection || {};
+        var onWifi = !conn.type || conn.type === 'wifi' || conn.type === 'ethernet' || conn.type === 'unknown';
+        if (bufferAhead() < 15 || !onWifi) return;
         S.cacheTried = true;
         var ct = S.cacheTrack, cs = S.cacheSrc, cq = S.cacheQuality, ck = S.cacheKbps;
         MT.Cache.save(ct, cs, cq, ck).then(function (ok) {
@@ -1193,6 +1233,12 @@
       S.failStreak = 0;
       S.dur = el.duration || 0;
       $('#posDur').textContent = fmtTime(S.dur);
+    });
+    el.addEventListener('waiting', function () {
+      if (el === currentAudio() && S.playing && el.currentTime > 1) onStall();
+    });
+    el.addEventListener('stalled', function () {
+      if (el === currentAudio() && S.playing && el.currentTime > 1) onStall();
     });
     el.addEventListener('play', function () { if (el === currentAudio()) { S.playing = true; renderPlayer(); } });
     el.addEventListener('playing', function () { if (el === currentAudio()) { S.pendingAuto = false; S.playing = true; } });
