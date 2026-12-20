@@ -799,6 +799,37 @@
     return resolveOnline(track);
   }
 
+  // 有些音源 CDN 自带 CORS（实测网易 music.126.net 返回 access-control-allow-origin: *），
+  // 这种就直接连、不绕 Cloudflare 代理——国内节点，快好几倍，音效也照样能用。
+  var DIRECT_HOSTS = [
+    'music.126.net', '126.net', 'music.163.com',
+    'itunes.apple.com', 'apple.com',
+    'ccmixter.org', 'audius.co', 'kxwa.top'
+  ];
+  // 直连失败过的域名记下来，以后直接走代理，不再每首都先失败一次
+  function directBadHosts() {
+    try { return JSON.parse(localStorage.getItem('mt.direct.bad') || '[]'); } catch (e) { return []; }
+  }
+  function markDirectBad(url) {
+    try {
+      var h = new URL(url, location.href).hostname.toLowerCase();
+      var a = directBadHosts();
+      if (a.indexOf(h) < 0) { a.push(h); if (a.length > 20) a.shift(); localStorage.setItem('mt.direct.bad', JSON.stringify(a)); }
+    } catch (e) {}
+  }
+  function canDirect(url) {
+    try {
+      var h = new URL(url, location.href).hostname.toLowerCase();
+      if (directBadHosts().indexOf(h) >= 0) return false;
+      return DIRECT_HOSTS.some(function (d) { return h === d || h.endsWith('.' + d); });
+    } catch (e) { return false; }
+  }
+  // https 页面里加载 http 音频会被当混合内容拦掉，能升就升
+  function httpsify(url) {
+    var u = String(url || '');
+    return /^http:\/\//i.test(u) ? 'https://' + u.slice(7) : u;
+  }
+
   function resolveOnline(track) {
     var p = (state.settings.proxy || '/api/proxy').trim();
     var rawUrl = track.url || '';
@@ -814,6 +845,10 @@
     return chain.then(function (o) {
       var url = o.url;
       var isHttp = /^https?:/i.test(url);
+      // 直连优先：省掉一圈国际回源，首字节快很多
+      if (isHttp && state.settings.direct !== false && canDirect(url)) {
+        return { url: httpsify(url), canFx: true, real: url, quality: o.quality, kbps: o.kbps, direct: true };
+      }
       if (isHttp && p) return { url: proxify(url), canFx: true, real: url, quality: o.quality, kbps: o.kbps };
       if (isHttp && !p) {
         toast('未配置代理：可直接播放但音效无效', 3200);
@@ -886,6 +921,10 @@
     S.cacheKbps = S.kbps;
     S.cacheTried = false;
     S.cacheHit = !!r.cached;
+    // 直连状态：出问题时好退回代理
+    S.realUrl = r.real || '';
+    S.directMode = !!r.direct;
+    if (r.direct) S.proxyFallback = false;
     var useFx = S.fxOn && r.canFx;
     // 两个 audio 元素互斥：fx 走 Web Audio 链路，raw 直出
     var el;
@@ -1131,6 +1170,17 @@
     el.addEventListener('error', function () {
       if (el !== currentAudio()) return;
       if (!el.getAttribute('src')) return;      // 主动清空 src 时不算失败
+      // 直连失败（CDN 拒了 / 证书 / 跨域）→ 退回代理再试一次，别直接跳歌
+      var pr = (state.settings.proxy || '/api/proxy').trim();
+      if (S.directMode && !S.proxyFallback && S.realUrl && /^https?:/i.test(S.realUrl) && pr) {
+        S.proxyFallback = true;
+        markDirectBad(S.realUrl);
+        startPlayback(currentTrack(), {
+          url: proxify(S.realUrl), canFx: true, real: S.realUrl,
+          quality: S.quality, kbps: S.kbps
+        }, playToken);
+        return;
+      }
       S.playing = false;
       renderPlayer();
       skipBroken();
@@ -1379,7 +1429,8 @@
       '<button class="ghost-btn" data-x="cacheLimit">上限 1.5 GB</button>' +
       '<button class="ghost-btn" data-x="precache">预缓存：开</button></div>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
-      '<button class="ghost-btn" data-x="cacheClear">清空缓存</button></div>' +
+      '<button class="ghost-btn" data-x="cacheClear">清空缓存</button>' +
+      '<button class="ghost-btn" data-x="direct">直连音源：开</button></div>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="export">导出备份</button>' +
       '<button class="ghost-btn" data-x="wipe">清空数据</button></div>' +
@@ -1406,6 +1457,8 @@
             if (lb) lb.textContent = '上限 ' + fmtBytes(st.limit);
             var pb = card.querySelector('[data-x="precache"]');
             if (pb) pb.textContent = '预缓存：' + (state.settings.precache === false ? '关' : '开');
+            var db2 = card.querySelector('[data-x="direct"]');
+            if (db2) db2.textContent = '直连音源：' + (state.settings.direct === false ? '关' : '开');
             if (window.navigator && navigator.storage && navigator.storage.estimate) {
               navigator.storage.estimate().then(function (e) {
                 var t2 = card.querySelector('#cacheStat');
@@ -1429,6 +1482,13 @@
               toast('已清理 ' + n + ' 首缓存');
               refreshCacheStat();
             });
+            return;
+          }
+          if (x === 'direct') {
+            state.settings.direct = state.settings.direct === false;
+            Store.save();
+            refreshCacheStat();
+            toast(state.settings.direct === false ? '已改为全部走代理（网络慢时可用）' : '已开启直连音源：不再绕代理，更快', 2400);
             return;
           }
           if (x === 'precache') {
