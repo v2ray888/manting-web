@@ -1448,7 +1448,53 @@
 
   function fmtMB(n) { return (n / 1048576).toFixed(1) + ' MB'; }
 
+  // 二进制 → base64（分块，避免 String.fromCharCode 参数过多爆栈）
+  function abToB64(buf) {
+    var b = new Uint8Array(buf), s = '', CH = 0x8000;
+    for (var i = 0; i < b.length; i += CH) {
+      s += String.fromCharCode.apply(null, b.subarray(i, i + CH));
+    }
+    return btoa(s);
+  }
+
+  // 走安卓壳的原生通道：WebView 内 blob: 下载会被系统拦（"请在浏览器导出"），
+  // 这里分块把字节交给 MainActivity 写进 Download 目录。
+  function saveViaBridge(blob, name) {
+    var br = window.AndroidBridge;
+    return new Promise(function (res, rej) {
+      if (!br || !br.dlStart) return rej(new Error('no bridge'));
+      if (!br.dlStart(name)) return rej(new Error('无法创建文件'));
+      var off = 0, CH = 512 * 1024;
+      (function step() {
+        if (off >= blob.size) {
+          var path = br.dlEnd();
+          return path ? res(path) : rej(new Error('写入失败'));
+        }
+        var part = blob.slice(off, Math.min(off + CH, blob.size));
+        off += CH;
+        part.arrayBuffer().then(function (buf) {
+          var ok = false;
+          try { ok = br.dlChunk(abToB64(buf)); } catch (e) { ok = false; }
+          if (!ok) { try { br.dlAbort(); } catch (e2) {} return rej(new Error('写入中断')); }
+          step();
+        }, function (e) { try { br.dlAbort(); } catch (e2) {} rej(e); });
+      })();
+    });
+  }
+
   function saveBlob(blob, name) {
+    var br = window.AndroidBridge;
+    if (br && br.dlStart) {
+      return saveViaBridge(blob, name).catch(function (e) {
+        toast('保存失败：' + ((e && e.message) || '未知') + '，改用系统下载', 3000);
+        saveBlobWeb(blob, name);
+      });
+    }
+    saveBlobWeb(blob, name);
+    return Promise.resolve('');
+  }
+
+  function saveBlobWeb(blob, name) {
     var u = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = u; a.download = name; a.rel = 'noopener';
@@ -1511,12 +1557,12 @@
         return run(p).catch(function () { throw e1; });
       }).then(function (blob) {
         if (blob.size < 300 * 1024) throw new Error('文件过小，可能是试听片段');
-        saveBlob(blob, dlFileName(track, ext));
         // 下完顺手存进离线缓存：以后播放直接读本地，不再走网络
         if (window.MT && MT.Cache && MT.Cache.putBlob) {
           var q = (r && r.quality) || 'q';
           MT.Cache.putBlob(track, blob, q, (r && r.kbps) || 0).catch(function () {});
         }
+        return saveBlob(blob, dlFileName(track, ext));
       });
     });
   }
@@ -1528,7 +1574,8 @@
     (function step() {
       if (n >= count) {
         DL.busy = false;
-        toast('下载结束：成功 ' + DL.ok + ' 首' + (DL.fail ? '，失败 ' + DL.fail + ' 首（' + (DL.err || '原因不明') + '）' : ''), 5200);
+        var where = (window.AndroidBridge && window.AndroidBridge.dlStart) ? '，存到「Download/慢听」' : '';
+        toast('下载结束：成功 ' + DL.ok + ' 首' + (DL.fail ? '，失败 ' + DL.fail + ' 首（' + (DL.err || '原因不明') + '）' : '') + where, 5200);
         return;
       }
       var t = list[n];
