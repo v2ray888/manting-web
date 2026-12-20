@@ -807,7 +807,7 @@
     'ccmixter.org', 'audius.co', 'kxwa.top'
   ];
   // 直连失败的域名冷却 30 分钟：期间直接走代理，不再每首都先失败一次
-  var DIRECT_COOLDOWN = 30 * 60 * 1000;
+  var DIRECT_COOLDOWN = 10 * 60 * 1000;
   function directBadHosts() {
     try {
       var raw = JSON.parse(localStorage.getItem('mt.direct.bad') || '[]');
@@ -835,6 +835,60 @@
       return DIRECT_HOSTS.some(function (d) { return h === d || h.endsWith('.' + d); });
     } catch (e) { return false; }
   }
+  // 通道状态 & 一键测速（设置面板用）
+  function netStatusHtml() {
+    var off = state.settings.direct === false;
+    var bad = directBadHosts();
+    var now = Date.now();
+    var out = ['通道：<b>' + (off ? '全部走代理' : '直连优先') + '</b>'];
+    if (bad.length) {
+      out.push('直连冷却中：' + bad.map(function (x) {
+        var left = Math.max(0, Math.ceil((DIRECT_COOLDOWN - (now - (x.t || now))) / 60000));
+        return x.h + '（' + left + ' 分钟）';
+      }).join('、'));
+    }
+    if (S.directMode != null) out.push('正在播：' + (S.directMode ? '直连' : '代理'));
+    return out.join('<br>');
+  }
+
+  function timeOne(url) {
+    return new Promise(function (res) {
+      var t0 = Date.now();
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var done = false;
+      var to = setTimeout(function () { if (!done) { done = true; if (ctrl) try { ctrl.abort(); } catch (e) {} res(-1); } }, 6000);
+      fetch(url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-1' },
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function (r) { return r.arrayBuffer(); }).then(function () {
+        if (done) return;
+        done = true; clearTimeout(to); res(Date.now() - t0);
+      }).catch(function () {
+        if (done) return;
+        done = true; clearTimeout(to); res(-1);
+      });
+    });
+  }
+
+  function diagChannel() {
+    var u = S.realUrl || '';
+    if (!u || !/^https?:/i.test(u)) {
+      return Promise.resolve('先播一首在线歌曲，再点这里测（需要真实音频地址）');
+    }
+    return Promise.all([timeOne(httpsify(u)), timeOne(proxify(u))]).then(function (r) {
+      var d = r[0], p = r[1];
+      function f(x) { return x < 0 ? '失败' : x + ' ms'; }
+      var verdict;
+      if (d > 0 && p < 0) verdict = '直连通、代理不通 → 必须开直连';
+      else if (d < 0 && p > 0) verdict = '直连不通 → 建议关掉直连走代理';
+      else if (d > 0 && p > 0) verdict = d < p * 0.8 ? '直连明显更快 → 建议开着' : (p < d * 0.8 ? '代理更快 → 可以关掉直连' : '两者差不多');
+      else verdict = '两条都不通，先检查手机网络';
+      return '直连 ' + f(d) + ' · 代理 ' + f(p) + '<br>' + verdict;
+    });
+  }
+
   // https 页面里加载 http 音频会被当混合内容拦掉，能升就升
   function httpsify(url) {
     var u = String(url || '');
@@ -1512,6 +1566,12 @@
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="cacheClear">清空缓存</button>' +
       '<button class="ghost-btn" data-x="direct">直连音源：开</button></div>' +
+      '<p id="netStat" style="margin:6px 0 8px;font-size:12px;opacity:.7;line-height:1.6"></p>' +
+      '<div class="modal-actions" style="justify-content:space-between">' +
+      '<button class="ghost-btn" data-x="directReset">重置直连</button>' +
+      '<button class="ghost-btn" data-x="netDiag">测一下通道</button></div>' +
+      '<div class="modal-actions" style="justify-content:space-between">' +
+      '<button class="ghost-btn" data-x="maxq">音质：无损优先</button></div>' +
       '<div class="modal-actions" style="justify-content:space-between">' +
       '<button class="ghost-btn" data-x="export">导出备份</button>' +
       '<button class="ghost-btn" data-x="wipe">清空数据</button></div>' +
@@ -1540,6 +1600,10 @@
             if (pb) pb.textContent = '预缓存：' + (state.settings.precache === false ? '关' : '开');
             var db2 = card.querySelector('[data-x="direct"]');
             if (db2) db2.textContent = '直连音源：' + (state.settings.direct === false ? '关' : '开');
+            var ns = card.querySelector('#netStat');
+            if (ns) ns.innerHTML = netStatusHtml();
+            var mq = card.querySelector('[data-x="maxq"]');
+            if (mq) mq.textContent = '音质：' + (state.settings.maxQuality === '320' ? '320K 省流' : '无损优先');
             if (window.navigator && navigator.storage && navigator.storage.estimate) {
               navigator.storage.estimate().then(function (e) {
                 var t2 = card.querySelector('#cacheStat');
@@ -1562,6 +1626,27 @@
             MT.Cache.clear().then(function (n) {
               toast('已清理 ' + n + ' 首缓存');
               refreshCacheStat();
+            });
+            return;
+          }
+          if (x === 'maxq') {
+            state.settings.maxQuality = state.settings.maxQuality === '320' ? 'auto' : '320';
+            Store.save();
+            refreshCacheStat();
+            toast(state.settings.maxQuality === '320' ? '已切到 320K 省流，体积约为无损的三分之一，弱网更稳' : '已恢复无损优先', 2600);
+            return;
+          }
+          if (x === 'directReset') {
+            try { localStorage.removeItem('mt.direct.bad'); } catch (e) {}
+            refreshCacheStat();
+            toast('已清掉直连黑名单，下一首重新试直连', 2200);
+            return;
+          }
+          if (x === 'netDiag') {
+            var ns2 = card.querySelector('#netStat');
+            if (ns2) ns2.textContent = '正在测速…';
+            diagChannel().then(function (txt) {
+              if (ns2) ns2.textContent = txt;
             });
             return;
           }

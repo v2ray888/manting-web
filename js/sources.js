@@ -365,10 +365,16 @@
         return { url: d.url, br: br, size: size };
       });
     }
-    // lossless（有会员才可能给 FLAC）→ 320k
-    return attempt('lossless', 'flac')
+    // lossless（有会员才可能给 FLAC）→ 320k；设成「省流」就只要 320k
+    var pf = 'auto';
+    try { pf = window.MT.Store.state.settings.maxQuality || 'auto'; } catch (e) {}
+    var chain = attempt('lossless', 'flac')
       .catch(function () { return attempt('exhigh', 'mp3'); })
-      .catch(function () { return attempt('', ''); })
+      .catch(function () { return attempt('', ''); });
+    if (pf === '320') {
+      chain = attempt('exhigh', 'mp3').catch(function () { return attempt('', ''); });
+    }
+    return chain
       .then(function (r) {
         return probeInfo(r.url, durationMs).then(function (info) {
           if (!info) throw new Error('probe fail');
