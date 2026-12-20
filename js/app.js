@@ -806,21 +806,32 @@
     'itunes.apple.com', 'apple.com',
     'ccmixter.org', 'audius.co', 'kxwa.top'
   ];
-  // 直连失败过的域名记下来，以后直接走代理，不再每首都先失败一次
+  // 直连失败的域名冷却 30 分钟：期间直接走代理，不再每首都先失败一次
+  var DIRECT_COOLDOWN = 30 * 60 * 1000;
   function directBadHosts() {
-    try { return JSON.parse(localStorage.getItem('mt.direct.bad') || '[]'); } catch (e) { return []; }
+    try {
+      var raw = JSON.parse(localStorage.getItem('mt.direct.bad') || '[]');
+      var now = Date.now(), out = [];
+      raw.forEach(function (x) {
+        if (typeof x === 'string') out.push({ h: x, t: now });
+        else if (x && x.h && now - (x.t || 0) < DIRECT_COOLDOWN) out.push(x);
+      });
+      return out;
+    } catch (e) { return []; }
   }
   function markDirectBad(url) {
     try {
       var h = new URL(url, location.href).hostname.toLowerCase();
-      var a = directBadHosts();
-      if (a.indexOf(h) < 0) { a.push(h); if (a.length > 20) a.shift(); localStorage.setItem('mt.direct.bad', JSON.stringify(a)); }
+      var a = directBadHosts().filter(function (x) { return x.h !== h; });
+      a.push({ h: h, t: Date.now() });
+      if (a.length > 20) a.shift();
+      localStorage.setItem('mt.direct.bad', JSON.stringify(a));
     } catch (e) {}
   }
   function canDirect(url) {
     try {
       var h = new URL(url, location.href).hostname.toLowerCase();
-      if (directBadHosts().indexOf(h) >= 0) return false;
+      if (directBadHosts().some(function (x) { return x.h === h; })) return false;
       return DIRECT_HOSTS.some(function (d) { return h === d || h.endsWith('.' + d); });
     } catch (e) { return false; }
   }
@@ -911,6 +922,29 @@
     el.play().then(function () { S.pendingAuto = false; renderPlayer(); }).catch(function () {});
   }
 
+  // 起播看门狗：直连卡住（连上了但数据不来）是不会触发 error 的，只能靠这个兜
+  function armStartWatch(el, token) {
+    if (S.watchT) clearTimeout(S.watchT);
+    if (!S.directMode) return;   // 只看直连：代理本身慢，别把正常加载误判成卡死
+    S.watchT = setTimeout(function () {
+      if (token !== playToken) return;
+      if (!S.playing) return;
+      if (el !== currentAudio()) return;
+      if (el.currentTime > 0.4 || el.readyState >= 3) return;    // 已经出声了
+      var pr = (state.settings.proxy || '/api/proxy').trim();
+      if (S.directMode && !S.proxyFallback && S.realUrl && /^https?:/i.test(S.realUrl) && pr) {
+        S.proxyFallback = true;
+        markDirectBad(S.realUrl);
+        startPlayback(currentTrack(), {
+          url: proxify(S.realUrl), canFx: true, real: S.realUrl,
+          quality: S.quality, kbps: S.kbps
+        }, playToken);
+        return;
+      }
+      skipBroken(true);
+    }, 3500);
+  }
+
   function startPlayback(track, r, token) {
     S.quality = r.quality || (track.kind === 'local' ? 'lossless' : '');
     S.kbps = r.kbps || 0;
@@ -972,6 +1006,7 @@
     });
 
     // 歌词
+    armStartWatch(el, token);
     loadLyrics(track);
     prewarmNext();
     precacheAhead();
